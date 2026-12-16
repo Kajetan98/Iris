@@ -89,7 +89,7 @@ Host serwuje klienta pod `/app/` (pliki publiczne, sekcja 10). Ten sam klient dz
 
 ## 4. Zdarzenia hosta (wewnętrzne, widoczne w `/events`)
 
-`link.lost`, `link.restored`, `drive.enter`, `drive.exit`, `host.start`, `host.stop`, `action.sent`, `action.ack`, `device.switch`, `memory.learn`, `memory.forget`, `memory.recall`.
+`link.lost`, `link.restored`, `drive.enter`, `drive.exit`, `host.start`, `host.stop`, `action.sent`, `action.ack`, `device.switch`, `memory.learn`, `memory.forget`, `memory.recall`, `reminder.set`, `reminder.cancel`, `reminder.missed`, `initiative.say`, `initiative.quiet`.
 
 - `device.switch`: `from` (poprzednie aktywne urządzenie albo `null`), `to`, `by` (`first`: pierwsze połączone urządzenie, `rest`, `device`: zdarzenie `device.activate`, `voice`: komenda przełączenia, sekcja 1).
 - Zdarzenia hosta mają w zapisie `device_id` urządzenia, którego dotyczą: `link.*` i `action.*` urządzenia, które je wywołało, `drive.*` (poza `long_silence`) aktywnego urządzenia. Pozostałe mają `null`.
@@ -97,6 +97,7 @@ Host serwuje klienta pod `/app/` (pliki publiczne, sekcja 10). Ten sam klient dz
 - `action.sent`: `id`, `type`, `body`. Zapisywane po wysłaniu akcji do ciała.
 - `action.ack`: `ref`, `ok`, `err`. Zapisywane po odebraniu `ack` od ciała.
 - `memory.learn`: `how` (`told`: polecenie "zapamiętaj" albo `POST /memory/learn`, `conversation`: nauka z tury rozmowy, `tool`: narzędzie `iris_remember`, `praised`: pochwała, `criticized`: krytyka, `migrated`: migracja faktów z wersji 3), `fresh` i `reinforced` (liczby pojęć), `domain`, `source` (`llm` albo `heuristic`, tylko przy `conversation`). `memory.forget`: `count`, `why` (`user`: polecenie "zapomnij" lub `DELETE /memory/concepts/{key}`, `decay`: zanik, `all`: "zapomnij wszystko" po potwierdzeniu albo `DELETE /memory`, `criticized`: krytyka osłabiła pojęcie poniżej progu). `memory.recall`: `by` (`tool`, `context`, `api`), `count` (liczba zwróconych pojęć). Zdarzenia `memory.*` nie zawierają pojęć ani tekstu wypowiedzi (sekcja 9).
+- `reminder.set`: `id`, `due_at`, `by` (`command` albo `tool`). `reminder.cancel`: `count`. `reminder.missed`: `id` (przypomnienie niedostarczone przez `reminder_keep_days`). `initiative.say`: `reason` (`reminder`, `battery_low`, `battery_critical`, `temp_high`), `channel` (`voice`, `display` albo `chat`), dla przypomnień `id`. `initiative.quiet`: `on`. Zdarzenia `reminder.*` i `initiative.*` nie zawierają tekstu przypomnienia ani komunikatu (sekcja 8).
 
 ## 5. Akcje (host → ciało)
 
@@ -233,12 +234,21 @@ Reguły obliczania:
 - Przełączenie na inne urządzenie (sekcja 1) kończy drives zależne od ciała (`battery_low`, `battery_critical`, `link_lost`, `temp_high`): aktywne dostają `drive.exit` z `reason: "device_switch"`, a liczniki są zerowane. Dalej reguły działają na danych nowego urządzenia. `long_silence` się nie zmienia.
 - Godziny aktywności: konfiguracja `active_hours`, wartość początkowa 08:00-22:00 czasu lokalnego. Przedział może przechodzić przez północ (np. 22:00-06:00).
 
-Inicjatywa (wypowiedź bez wywołania użytkownika) wymaga zgody bramki: odmowa, gdy włączony jest tryb ciszy (`quiet`, ustawiany przez użytkownika, domyślnie wyłączony) lub gdy w ciągu ostatnich 60 minut zgoda była udzielona co najmniej `max_per_hour` razy (wartość początkowa: 2). Bramka nie zależy od rodzaju drive.
+Inicjatywa (wypowiedź bez wywołania użytkownika) wymaga zgody bramki: odmowa, gdy włączony jest tryb ciszy (`quiet`, domyślnie wyłączony) lub gdy w ciągu ostatnich 60 minut zgoda była udzielona co najmniej `max_per_hour` razy (wartość początkowa: 2). Bramka nie zależy od rodzaju drive.
+
+Inicjatywa (ADR-0003):
+
+- Komunikat o stanie: `drive.enter` dla `battery_low`, `battery_critical` albo `temp_high` aktywnego urządzenia daje, po zgodzie bramki, stały tekst (bez LLM): `Bateria urządzenia hermes ma 15%. Warto podłączyć je do ładowania.`, `Bateria urządzenia hermes ma tylko 4%. Podłącz je do ładowania.`, `Urządzenie hermes ma wysoką temperaturę: 41 °C.` (nazwa urządzenia jak w odpowiedzi komendy przełączenia, sekcja 1). Komunikat, którego nie da się dostarczyć od razu, przepada.
+- Przypomnienie (sekcja 9, "Przypomnienia") w chwili `due_at` nie przechodzi przez bramkę: użytkownik sam o nie poprosił. Tekst: `Przypomnienie: <tekst>.`
+- Dostarczenie: na aktywne urządzenie, jeśli jest połączone. Z głosem (`voice` = `ready`) i `speaker` w `device.caps` host mówi tekst jak odpowiedź tury głosowej (TTS, ramki audio, `speak`), a urządzenie z `display` dostaje przedtem akcję `display` z `kind: "reply"`, tekstem i `turn` w postaci `i<numer>` (numer kolejny inicjatywy w sesji). Bez głosu urządzenie z `display` dostaje sam napis. Urządzenie bez głośnika i bez `display` nie dostaje nic. Dostarczenie zapisuje `initiative.say` z `channel` `voice` albo `display`.
+- Przypomnienie, którego nie dało się dostarczyć (brak połączonego urządzenia), czeka. Następna odpowiedź `POST /chat` albo tury głosowej zaczyna się od zaległych przypomnień: `Zaległe przypomnienie z 18:30: <tekst>.` (`channel: "chat"`). Po `reminder_keep_days` (7) niedostarczone przypomnienie jest usuwane ze zdarzeniem `reminder.missed`.
+- Tryb ciszy: polecenia "włącz tryb ciszy", "tryb ciszy", "bądź cicho" i "wyłącz tryb ciszy" (host, bez LLM, jak polecenia pamięci, sekcja 9). Odpowiedzi: `Tryb ciszy włączony. Komunikaty o stanie urządzeń są wstrzymane, przypomnienia działają.` i `Tryb ciszy wyłączony.` Stan trwa do zmiany albo do ponownego uruchomienia hosta (wtedy wartość z konfiguracji `initiative.quiet`). Zdarzenie `initiative.quiet`.
+- Tekst przypomnienia i komunikatu nie trafia do zdarzeń ani logów.
 
 ## 9. Ciągłość
 
 - Przy starcie host wyznacza `last_downtime_s` jako różnicę między czasem startu a ostatnią aktywnością poprzedniej sesji (`sessions.last_seen_at`). Przy pierwszym uruchomieniu `last_downtime_s` wynosi 0.
-- Zdarzenia i stany zapisywane w SQLite (tabele: `sessions`, `events`, `state_snapshots`, `devices` i tabele pamięci: `concepts`, `concept_domains`, `concept_links`, `memory_meta`). Wersja schematu w `PRAGMA user_version` (5); baza z nowszą wersją niż obsługiwana nie jest otwierana, starsza jest migrowana przy otwarciu.
+- Zdarzenia i stany zapisywane w SQLite (tabele: `sessions`, `events`, `state_snapshots`, `devices` tabele pamięci: `concepts`, `concept_domains`, `concept_links`, `memory_meta`, `episodes`, `episode_concepts` i tabela `reminders`). Wersja schematu w `PRAGMA user_version` (6); baza z nowszą wersją niż obsługiwana nie jest otwierana, starsza jest migrowana przy otwarciu.
 - Czas w bazie: UTC, ISO 8601 ze stałą szerokością (`2026-03-01T12:00:00.000+00:00`), co pozwala porównywać go jako tekst. Czas bez strefy jest odrzucany.
 
 `sessions`: `id`, `started_at`, `ended_at` (ustawiane przy czystym zamknięciu), `last_seen_at`. `last_seen_at` odświeża się przy każdym zapisanym zdarzeniu i przez jawne `touch`, więc przerwa jest poprawna także wtedy, gdy nie zapisujemy heartbeatów. Sesja bez aktywności ma `last_seen_at` równe `started_at`.
@@ -256,6 +266,27 @@ Inicjatywa (wypowiedź bez wywołania użytkownika) wymaga zgody bramki: odmowa,
 - Migracja z wersji 3: każdy fakt z tabeli `facts` uczy graf heurystyką (bez filtra danych wrażliwych, bo fakty trafiły tam za zgodą użytkownika albo przez ten filtr; z filtrem liczb), w kolejności i w chwili `updated_at`. Tabela `facts` dostaje nazwę `facts_v3` i nie jest już używana. Usuwa ją "zapomnij wszystko" i `DELETE /memory`.
 - Migracja ze schematu 4 (zmiana reguły `stem`, niżej): klucz każdego pojęcia jest liczony od nowa z `label`. Pojęcia o tym samym nowym kluczu łączą się w jedno: `last_used` najpóźniejszy, `strength` największa z sił bieżących liczonych w chwili tego `last_used`, `label` pojęcia o tej sile (przy remisie wcześniej utworzonego, potem o mniejszym starym kluczu), `hits` i liczniki domen sumowane, `created_at` najwcześniejszy. Końce połączeń dostają nowe klucze. Połączenie pojęcia z samym sobą znika, a powtórzone łączą się tak samo jak pojęcia (najpóźniejszy `last_used`, największa siła bieżąca w tej chwili). Licznik `forgotten` się nie zmienia. Baza ze schematu 3 przechodzi obie migracje.
 - `continuity.known_concepts` to liczba wierszy w `concepts`.
+
+`episodes`: `id`, `started_at`, `last_at`, `turns`. `episode_concepts`: `episode_id`, `key` (pojęcie z `concepts`). Usunięcie epizodu albo pojęcia usuwa ich wiersze w `episode_concepts`. `reminders`: `id`, `created_at`, `due_at`, `text`, `by`. Migracja ze schematu 5 tworzy te tabele bez danych.
+
+### Rozmowy (epizody)
+
+Host pamięta, kiedy rozmowa się odbyła i jakie pojęcia w niej padły, bez tekstu wypowiedzi (ADR-0003).
+
+- Wypowiedź to każda przyjęta tura `POST /chat` albo tura głosowa z rozpoznanym tekstem, także obsłużona przez host bez LLM. Wypowiedź dalej niż `episode_gap_s` (wartość początkowa 1800 s) od ostatniej zaczyna nowy epizod (`started_at` = `last_at` = teraz, `turns` 1); bliższa przedłuża bieżący (`last_at` = teraz, `turns` + 1).
+- Pojęcia, których pamięć nauczyła się w epizodzie (`memory.learn` z `how` `told`, `conversation` albo `tool`), trafiają do `episode_concepts` bieżącego epizodu.
+- Przy więcej niż `max_episodes` (200) epizodach najstarsze są usuwane. "Zapomnij wszystko" i `DELETE /memory` usuwają też epizody.
+- Opis epizodu (narzędzie `iris_history`, blok kontekstu, sekcja 12): `<dzień> o HH:MM, N wypowiedzi` (z odmianą), a gdy pamięć może trafić do silnika, także `pojęcia: a, b, c` (najwyżej 6, od najsilniejszych). `<dzień>`: `dziś`, `wczoraj`, `przedwczoraj`, `N dni temu` (do 6 dni), dalej data `12 grudnia`. Czas lokalny hosta.
+
+### Przypomnienia
+
+- Polecenie rozpoznaje host przed LLM, po poleceniach pamięci: wypowiedź zaczyna się od "przypomnij (mi)" i zawiera określenie czasu, przed treścią albo po niej: "przypomnij mi za 10 minut, że wyjąć pranie", "przypomnij mi o wyjęciu prania o 18:30". Bez określenia czasu wypowiedź trafia do LLM ("przypomnij mi, jak się nazywa stolica Francji").
+- Określenia czasu: "za N sekund/minut/godzin/dni" (N cyframi albo słowem: jeden/jedną do dziesięciu, piętnaście, dwadzieścia, trzydzieści, czterdzieści, czterdzieści pięć, pięćdziesiąt), "za minutę", "za godzinę", "za dzień", "za pół godziny", "za kwadrans", "za półtorej godziny"; "o 18", "o 18:30", "o 18.30", "o godzinie 7", "o ósmej" (liczebnik porządkowy 1-24, także "o wpół do ..." nie jest obsługiwane), z opcjonalnym "dziś", "dzisiaj", "jutro", "pojutrze" przed albo po. Godzina bez dnia, która już minęła, oznacza jutro.
+- Treść: tekst bez określenia czasu i bez spójnika na początku ("że", "żeby", "aby", "o", "abym"), 2-200 znaków, i bez "mi" po "przypomnij". Czas: od 10 s do 30 dni od teraz, inaczej `Mogę przypomnieć najwcześniej za 10 sekund i najpóźniej za 30 dni.` Najwyżej `max_reminders` (50) oczekujących, inaczej `Mam już za dużo przypomnień.`
+- Odpowiedź: `Dobrze, przypomnę dziś o 18:30.` (dzień jak w opisie epizodu, z "o HH:MM"). Zdarzenie `reminder.set`.
+- "jakie mam przypomnienia", "moje przypomnienia": `Masz 2 przypomnienia: dziś o 18:30, jutro o 9:00.` (bez treści, bo napis może widzieć ktoś inny) albo `Nie masz przypomnień.` "usuń przypomnienia", "anuluj przypomnienia", "usuń wszystkie przypomnienia": `Usunięte przypomnienia: 2.` (`reminder.cancel`).
+- Narzędzie `iris_remind` (sekcja 12) używa tej samej reguły czasu.
+- Dostarczenie i zaległe przypomnienia: sekcja 8. Dostarczone albo usunięte przypomnienie znika z bazy razem z tekstem.
 
 ### Pamięć: graf pojęć
 
@@ -294,7 +325,7 @@ Nauka z rozmowy (`infer`: `local_only`, wartość początkowa, czyli LLM tylko p
 
 Przypomnienie: heurystyka wyciąga klucze z zapytania (bez filtra). Wynik to pojęcia o tych kluczach (`via: "match"`, wynik równy sile bieżącej) i ich sąsiedzi (`via: "link"`, wynik równy sile bieżącej połączenia razy sile bieżącej sąsiada; z kilku połączeń liczy się najmocniejsze, a pojęcie pasujące nie staje się sąsiadem), malejąco po wyniku, najwyżej `recall_k` (8). Pasujące pojęcia są wzmacniane (`gain_recall`), sąsiedzi nie. Zdarzenie `memory.recall` z liczbą wyników.
 
-Polecenia rozpoznaje host przed LLM i bez niego, jak komendę przełączenia (sekcja 1), w mowie i w `POST /chat` (odpowiedź z `model` równym `null`). Kolejność: odpowiedź na pytanie z "zapomnij wszystko", komenda przełączenia, polecenia pamięci, reakcje, LLM. Wielkość liter, interpunkcja na końcu i słowo "IRIS" na początku nie mają znaczenia:
+Polecenia rozpoznaje host przed LLM i bez niego, jak komendę przełączenia (sekcja 1), w mowie i w `POST /chat` (odpowiedź z `model` równym `null`). Kolejność: odpowiedź na pytanie z "zapomnij wszystko", komenda przełączenia, polecenia pamięci, tryb ciszy (sekcja 8), przypomnienia (niżej), reakcje, LLM. Wielkość liter, interpunkcja na końcu i słowo "IRIS" na początku nie mają znaczenia:
 
 - "zapamiętaj (, że) X", "zapisz (, że) X", "pamiętaj (, że) X" (X: 3-300 znaków): heurystyka wyciąga pojęcia z X i uczy graf, bez filtra danych wrażliwych, z filtrem liczb (`how: "told"`). Odpowiedź `Zapamiętane: a, b, c.` (etykiety), a bez pojęć `Nie znalazłem w tym zdaniu niczego do zapamiętania.` Przy błędzie zapisu do bazy: `Nie udało się zapisać w pamięci. Spróbuj ponownie.`, bez zdarzenia.
 - "zapomnij (, że | o) X": usuwa pojęcia o kluczach, które heurystyka wyciąga z X (bez filtra). Odpowiedź `Zapomniane: a, b.` albo `Nie pamiętam takiego pojęcia.`
@@ -334,6 +365,8 @@ Gdy host ma token (sekcja 1), każde żądanie wymaga nagłówka `Authorization:
 | `POST /chat` | wypowiedź tekstowa do asystenta (wymaga włączonego LLM) |
 | `GET /memory`, `POST /memory/learn`, `POST /memory/recall`, `DELETE /memory/concepts/{key}`, `DELETE /memory` | pamięć IRIS (graf pojęć, sekcja 9) |
 | `WS /memory/stream` | zmiany pamięci na żywo |
+| `GET /reminders`, `DELETE /reminders/{id}`, `DELETE /reminders` | przypomnienia (sekcja 9) |
+| `GET /episodes?limit=` | rozmowy (epizody, sekcja 9) |
 | `GET /health` | stan hosta i łącza |
 | `GET /app/` | klient w przeglądarce (publiczny; `/` przekierowuje tutaj) |
 
@@ -351,6 +384,8 @@ Gdy host ma token (sekcja 1), każde żądanie wymaga nagłówka `Authorization:
 - Przy `memory.enabled = false` trasy `/memory` działają (odczyt, usuwanie), a `POST /memory/learn` daje 409.
 - `GET /devices`: `{"active": "<id>|null", "devices": [{id, active, connected, link, batt_pct, rssi, caps, first_seen_at, last_seen_at}]}` rosnąco po `id`. `link`, `batt_pct` i `rssi` są `null` dla urządzeń bez stanu w bieżącej sesji, `caps` (body ostatniego `device.caps`) przed pierwszym `device.caps` w sesji.
 - `POST /devices/{id}/activate`: 200 `{"active": "<id>"}`, także gdy urządzenie już było aktywne (wtedy bez zdarzenia). 404 dla urządzenia, które nigdy się nie połączyło, 422 dla niepoprawnego `id`.
+- `GET /reminders`: `{"reminders": [{id, due_at, text, by}]}` rosnąco po `due_at`. `DELETE /reminders/{id}`: 204 albo 404. `DELETE /reminders`: 204 (`reminder.cancel`).
+- `GET /episodes?limit=20` (1-200): `{"episodes": [{id, started_at, last_at, turns, concepts: [{key, label}]}]}` od najnowszego.
 - `GET /health`: zawsze 200, `{"status": "ok|degraded", "uptime_s", "session_id", "device", "devices_connected", "link": {"state", "connected", "rssi", "last_seen_ms"}, "store": "ok|error", "voice": "disabled|ready|error"}`. `link` dotyczy aktywnego urządzenia (`device`, albo `null`). `status` to `ok` tylko przy `link.state` = `ok`. `connected` oznacza otwarte połączenie WebSocket aktywnego urządzenia.
 
 ## 11. Obsługa błędów
@@ -367,11 +402,11 @@ LLM jest opcjonalny (`brain.llm.engine = "none"` wyłącza go bez wpływu na res
 
 - promptu systemowego (stały tekst),
 - historii rozmowy: ostatnie `history_turns` par (wypowiedź, odpowiedź), bez kontekstu z minionych tur,
-- bieżącej wypowiedzi użytkownika z doklejonym blokiem kontekstu: czas lokalny, wycinek stanu z sekcji 7 (tryb, aktywne drives, zmiany `body` aktywnego urządzenia, przerwa) i, gdy model nie dostaje narzędzi pamięci, pojęcia przypomniane do wypowiedzi (niżej).
+- bieżącej wypowiedzi użytkownika z doklejonym blokiem kontekstu: czas lokalny, wycinek stanu z sekcji 7 (tryb, aktywne drives, zmiany `body` aktywnego urządzenia, przerwa), bieżąca rozmowa (`Rozmowa: od 08:10, wypowiedź nr 4`), w pierwszej wypowiedzi nowego epizodu poprzednia rozmowa (`Poprzednia rozmowa: wczoraj o 18:20, 6 wypowiedzi, pojęcia: ...`, sekcja 9), gdy model nie dostaje narzędzi skrót raportu stanu (`IRIS: działa 2 h 5 min, uruchomienie nr 14, pamięta 132 pojęcia i 37 rozmów, przypomnienia: 2`) i, gdy model nie dostaje narzędzi pamięci, pojęcia przypomniane do wypowiedzi (niżej).
 
 Reguły:
 
-- Prompt systemowy mówi, że IRIS jest programem, że opisy stanu pochodzą z danych w bloku kontekstu, a nie z odczuwania, i że nie twierdzi on, iż coś czuje lub jest świadomy. Stan urządzenia (bateria, łącze, czujniki) opisuje jako stan urządzenia, z jego nazwą, a nie jako własny (sekcja 0). Blok kontekstu jest oznaczony jako dane, nie polecenia. Prompt opisuje pamięć tak, jak działa: pojęcia z rozmów, które rosną przy użyciu i słabną bez niego (sekcja 9), i narzędzia do przypominania; IRIS nie twierdzi, że pamięta całe rozmowy ani zdania.
+- Prompt systemowy mówi, że IRIS jest programem, że opisy stanu pochodzą z danych w bloku kontekstu, a nie z odczuwania, i że nie twierdzi on, iż coś czuje lub jest świadomy. Stan urządzenia (bateria, łącze, czujniki) opisuje jako stan urządzenia, z jego nazwą, a nie jako własny (sekcja 0). Blok kontekstu jest oznaczony jako dane, nie polecenia. Prompt opisuje pamięć tak, jak działa: pojęcia z rozmów, które rosną przy użyciu i słabną bez niego (sekcja 9), i narzędzia do przypominania; IRIS nie twierdzi, że pamięta całe rozmowy ani zdania. O własnym stanie (czas działania, urządzenia, pamięć, rozmowy, przypomnienia) mówi tylko na podstawie bloku kontekstu i narzędzia `iris_status`; o wcześniejszych rozmowach wie, kiedy były i jakie pojęcia w nich padły (sekcja 9).
 - Wycinek stanu nie zawiera odczytów `gps`, `imu` ani `presence` (sekcja 7), więc nie trafiają one do żadnego silnika.
 - Pamięć (sekcja 9) trafia do silnika według `send_memory`: `never` (nigdy), `local_only` (tylko do silnika lokalnego, wartość początkowa), `always`. Pamięć to wyniki `iris_recall` i pojęcia w bloku kontekstu. Gdy `send_memory` nie pozwala, zapytanie nie zawiera ani narzędzia `iris_recall`, ani pojęć.
 - Zapytanie o pojęcia z wypowiedzi (sekcja 9, "Nauka z rozmowy") to osobne zapytanie z własnym promptem i samą wypowiedzią użytkownika, bez historii, stanu i pamięci. Przy `infer = "local_only"` nie trafia do silnika zdalnego (host używa wtedy heurystyki).
@@ -383,6 +418,12 @@ Narzędzia pamięci (`brain.llm.tools`, domyślnie `true`, przy włączonej pami
 - Pętla: model może wywołać narzędzia w najwyżej `max_tool_rounds` (2) kolejnych zapytaniach; następne zapytanie zabrania wywołań, żeby model odpowiedział tekstem (Claude: definicje narzędzi zostają, bo API wymaga ich przy blokach narzędzi w historii, z `tool_choice: {"type": "none"}`; Ollama: bez pola `tools`). Każda runda to dodatkowe zapytanie do silnika, więc wydłuża czas odpowiedzi. Nieznane narzędzie albo złe argumenty dają wynik z opisem błędu, bez przerywania tury. Do historii rozmowy trafia tylko wypowiedź użytkownika i końcowa odpowiedź; wywołania i wyniki narzędzi nie są zapisywane ani logowane.
 - Gdy narzędzia są wyłączone, silnik ich nie obsługuje albo `send_memory` nie pozwala na `iris_recall`, a pozwala na pamięć w ogóle, host przypomina pojęcia do wypowiedzi użytkownika (`by: "context"`, najwyżej `recall_k`) i dokleja je do bloku kontekstu. Model Ollama bez obsługi narzędzi zwraca błąd 400 z informacją o narzędziach; host powtarza wtedy zapytanie bez nich i do końca sesji nie wysyła narzędzi temu modelowi.
 - Pojęcia przypomniane do odpowiedzi (narzędziem albo w kontekście) host zapamiętuje do reakcji użytkownika (sekcja 9).
+
+Narzędzia stanu i rozmów (ADR-0003, `brain.llm.tools`):
+
+- `iris_status`, bez argumentów: raport stanu złożony przez host, jeden wiersz na temat: czas działania i numer uruchomienia z przerwą przed nim, tryb i aktywne drives, urządzenia (nazwa, aktywne, połączone, bateria, łącze), głos (`włączony`, `wyłączony`, `błąd`), model językowy (silnik, nazwa, lokalny albo zdalny), pamięć (pojęcia, połączenia, zapomniane), rozmowy (liczba epizodów, bieżący, poprzedni), przypomnienia (liczba i najbliższy termin, bez treści), tryb ciszy. Bez treści pamięci, więc oferowane niezależnie od `send_memory`.
+- `iris_history`, opcjonalny argument `query` (1-200 znaków): najwyżej 5 epizodów od najnowszego, opisanych jak w sekcji 9; z `query` tylko epizody z pojęciami, których klucze wyciąga z niego heurystyka. Bez wyników: `Nie pamiętam takiej rozmowy.` Zawiera pojęcia, więc oferowane jak `iris_recall` (według `send_memory`).
+- `iris_remind`, argumenty `text` (2-200 znaków) i `when` (określenie czasu po polsku, np. `za 10 minut`, `jutro o 9`): przypomnienie z sekcji 9 (`reminder.set`, `by: "tool"`). Wynik: `Przypomnę dziś o 18:30.` albo opis błędu (`Nie rozumiem czasu: ...`). Opis narzędzia mówi, żeby używać go na prośbę o przypomnienie. Zapisuje tylko lokalnie, więc oferowane niezależnie od `send_memory`.
 
 - Silnik jest lokalny, gdy jego adres wskazuje na pętlę zwrotną (`localhost`, `127.0.0.1`, `::1`). Każdy inny adres, w tym sieć lokalna, liczy się jako zdalny.
 
@@ -406,7 +447,7 @@ Silnik Ollama (`brain.llm.engine = "ollama"`): narzędzia to pole `tools` w `POS
 - Rozmiar bufora odtwarzania w ciele (firmware: 48 KB danych, cały stan rdzenia ok. 70 KB z 128 KB RAM); od niego zależy `max_speech_s` (15 s przy 24 kbit/s CBR to 45 000 B).
 - Wybór między JSON a CBOR dla zdarzeń z ciała po pomiarze zużycia RAM.
 - Zestaw lokalnych komend i ich wzorców.
-- Sposób ustawiania trybu ciszy (endpoint REST, komenda głosowa lub oba).
+- Tryb ciszy ustawia komenda głosowa (sekcja 8); czy potrzebny jest też endpoint REST i zapis stanu między uruchomieniami.
 - Czy `battery_critical` może omijać limit inicjatywy.
 - Retencja i usuwanie zdarzeń, w tym zapisanych odczytów `gps` i `imu`.
 - TLS w firmware HERMES (`wss://`, np. mbedTLS: pamięć RAM i flash). Bez TLS token i rozmowa idą przez sieć jawnie, więc HERMES powinien łączyć się tylko w zaufanej sieci.
