@@ -102,6 +102,16 @@ private fun IrisRoot(container: AppContainer) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    // Przypomnienia w tle przychodzą jako powiadomienia: prośba o zgodę przy pierwszym przypomnieniu (Android 13+).
+    val notificationAsk by container.notificationAsk.collectAsState()
+    LaunchedEffect(notificationAsk) {
+        if (notificationAsk && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        container.notificationAsk.value = false
+    }
     DisposableEffect(settings.wakeWord && !settings.wakeBackground) {
         val window = (context as? Activity)?.window
         if (settings.wakeWord && !settings.wakeBackground) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -143,6 +153,8 @@ private fun IrisRoot(container: AppContainer) {
         )
         Screen.MEMORY -> MemoryScreen(
             conversation = container.conversation,
+            exactAlarms = container.reminderAlarms.exact,
+            onAllowExact = { container.reminderAlarms.exactAlarmSettings()?.let { runCatching { context.startActivity(it) } } },
             exportNotice = exportNotice,
             onExport = { exportMemory.launch("iris-pamiec-${java.time.LocalDate.now()}.json") },
             onBack = { screen = Screen.CONVERSATION },

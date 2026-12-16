@@ -4,12 +4,17 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import java.time.Duration
+import java.time.Instant
 import pl.iris.core.Concept
+import pl.iris.core.EpisodeRow
 import pl.iris.core.IsoTime
+import pl.iris.core.JournalStore
 import pl.iris.core.LegacyFact
 import pl.iris.core.Link
 import pl.iris.core.MemoryConfig
 import pl.iris.core.MemoryStore
+import pl.iris.core.Reminder
 import pl.iris.core.migrateFacts
 import pl.iris.core.rekey
 
@@ -18,13 +23,18 @@ import pl.iris.core.rekey
  * `concept_links` i `memory_meta` jak w schemacie 4 hosta. Wersja 1 bazy miała tabelę `facts`; przejście na
  * wersję 2 uczy graf z faktów (migrateFacts, jak migracja hosta) w transakcji aktualizacji i zostawia tabelę
  * jako `facts_v3`. Przejście z wersji 2 na 3 przelicza klucze pojęć po zmianie reguły `stem` (rekey, jak migracja
- * ze schematu 4 hosta). Reguły są w module core; tu tylko zapis wierszy. Treść pamięci nie trafia do logów.
+ * ze schematu 4 hosta). Wersja 4 dodaje rozmowy (`episodes`, `episode_concepts`) i przypomnienia (`reminders`) jak
+ * schemat 6 hosta (ADR-0003). Reguły są w module core; tu tylko zapis wierszy. Treść pamięci i przypomnień nie
+ * trafia do logów.
  */
-class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = MemoryConfig()) : MemoryStore {
+class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = MemoryConfig()) : MemoryStore, JournalStore {
     private val helper = object : SQLiteOpenHelper(context.applicationContext, "iris.db", null, VERSION) {
         override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
-        override fun onCreate(db: SQLiteDatabase) = createGraph(db)
+        override fun onCreate(db: SQLiteDatabase) {
+            createGraph(db)
+            createJournal(db)
+        }
 
         // SQLiteOpenHelper wywołuje onUpgrade w transakcji: błąd zostawia bazę w wersji 1 z faktami.
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -38,6 +48,7 @@ class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = Memory
             } else if (oldVersion < 3) {
                 Rows(db).recomputeKeys(cfg)
             }
+            if (oldVersion < 4) createJournal(db)
         }
     }
 
@@ -66,6 +77,114 @@ class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = Memory
     override fun count(): Int = rows.count()
 
     override fun forgotten(): Int = rows.forgotten()
+
+    // ---- rozmowy, przypomnienia, licznik uruchomień (JournalStore) ----
+
+    private val db: SQLiteDatabase get() = helper.writableDatabase
+
+    private inline fun <T> transaction(block: (SQLiteDatabase) -> T): T {
+        val d = db
+        d.beginTransaction()
+        try {
+            return block(d).also { d.setTransactionSuccessful() }
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    override fun noteEpisodeTurn(at: Instant, gapS: Double, keep: Int): Pair<EpisodeRow, Boolean> = transaction { d ->
+        val stamp = IsoTime.format(at)
+        val last = d.rawQuery("SELECT id, last_at FROM episodes ORDER BY id DESC LIMIT 1", null).use { c ->
+            if (c.moveToFirst()) c.getLong(0) to IsoTime.parse(c.getString(1)) else null
+        }
+        val fresh = last == null || Duration.between(last.second, at).toMillis() / 1000.0 > gapS
+        val id = if (!fresh) {
+            d.execSQL("UPDATE episodes SET last_at = ?, turns = turns + 1 WHERE id = ?", arrayOf<Any>(stamp, last!!.first))
+            last.first
+        } else {
+            val newId = d.insertOrThrow("episodes", null, ContentValues().apply {
+                put("started_at", stamp)
+                put("last_at", stamp)
+                put("turns", 1)
+            })
+            d.execSQL("DELETE FROM episodes WHERE id NOT IN (SELECT id FROM episodes ORDER BY id DESC LIMIT $keep)")
+            newId
+        }
+        episodeRows(d, "WHERE id = ?", arrayOf(id.toString()), 1).first() to fresh
+    }
+
+    override fun addEpisodeConcepts(episodeId: Long, keys: Collection<String>): Unit = transaction { d ->
+        for (k in keys.distinct()) {
+            d.execSQL(
+                "INSERT OR IGNORE INTO episode_concepts(episode_id, key) SELECT ?, key FROM concepts WHERE key = ? " +
+                    "AND EXISTS (SELECT 1 FROM episodes WHERE id = ?)",
+                arrayOf<Any>(episodeId, k, episodeId),
+            )
+        }
+    }
+
+    override fun episodes(limit: Int, keys: Collection<String>?): List<EpisodeRow> {
+        if (keys == null) return episodeRows(db, "", emptyArray(), limit)
+        val list = keys.distinct().take(CHUNK)
+        if (list.isEmpty()) return emptyList()
+        return episodeRows(
+            db, "WHERE id IN (SELECT episode_id FROM episode_concepts WHERE key IN (${marks(list.size)}))",
+            list.toTypedArray(), limit,
+        )
+    }
+
+    private fun episodeRows(d: SQLiteDatabase, where: String, args: Array<String>, limit: Int): List<EpisodeRow> {
+        val rows = d.rawQuery("SELECT id, started_at, last_at, turns FROM episodes $where ORDER BY id DESC LIMIT $limit", args).use { c ->
+            buildList { while (c.moveToNext()) add(EpisodeRow(c.getLong(0), IsoTime.parse(c.getString(1)), IsoTime.parse(c.getString(2)), c.getInt(3))) }
+        }
+        return rows.map { row ->
+            val keys = d.rawQuery("SELECT key FROM episode_concepts WHERE episode_id = ? ORDER BY rowid", arrayOf(row.id.toString())).use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(0)) }
+            }
+            row.copy(keys = keys)
+        }
+    }
+
+    override fun episodeCount(): Int = db.rawQuery("SELECT COUNT(*) FROM episodes", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    override fun clearEpisodes() {
+        db.delete("episodes", null, null) // pojęcia rozmów przez ON DELETE CASCADE
+    }
+
+    override fun addReminder(due: Instant, text: String, by: String, created: Instant): Reminder {
+        val id = db.insertOrThrow("reminders", null, ContentValues().apply {
+            put("created_at", IsoTime.format(created))
+            put("due_at", IsoTime.format(due))
+            put("text", text)
+            put("by", by)
+        })
+        return Reminder(id, created, due, text, by)
+    }
+
+    override fun reminders(dueBefore: Instant?): List<Reminder> {
+        val (where, args) = if (dueBefore == null) "" to null else "WHERE due_at <= ?" to arrayOf(IsoTime.format(dueBefore))
+        return db.rawQuery("SELECT id, created_at, due_at, text, by FROM reminders $where ORDER BY due_at, id", args).use { c ->
+            buildList { while (c.moveToNext()) add(reminderRow(c)) }
+        }
+    }
+
+    override fun reminder(id: Long): Reminder? =
+        db.rawQuery("SELECT id, created_at, due_at, text, by FROM reminders WHERE id = ?", arrayOf(id.toString())).use { c ->
+            if (c.moveToFirst()) reminderRow(c) else null
+        }
+
+    private fun reminderRow(c: android.database.Cursor) =
+        Reminder(c.getLong(0), IsoTime.parse(c.getString(1)), IsoTime.parse(c.getString(2)), c.getString(3), c.getString(4))
+
+    override fun deleteReminder(id: Long): Boolean = db.delete("reminders", "id = ?", arrayOf(id.toString())) > 0
+
+    override fun clearReminders(): Int = db.delete("reminders", null, null)
+
+    override fun noteStart(): Int = transaction { d ->
+        d.execSQL("INSERT OR IGNORE INTO memory_meta(k, v) VALUES ('starts', '0')")
+        d.execSQL("UPDATE memory_meta SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) WHERE k = 'starts'")
+        d.rawQuery("SELECT v FROM memory_meta WHERE k = 'starts'", null).use { c -> if (c.moveToFirst()) c.getString(0).toIntOrNull() ?: 0 else 0 }
+    }
 
     /** Operacje na jednym połączeniu: zwykłym albo tym z transakcji aktualizacji (migracja). */
     private class Rows(private val db: SQLiteDatabase) : MemoryStore {
@@ -184,7 +303,8 @@ class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = Memory
         override fun clear(): Int = transaction {
             val n = db.delete("concepts", null, null)
             db.delete("concept_links", null, null)
-            db.delete("memory_meta", null, null)
+            db.delete("memory_meta", "k = ?", arrayOf("forgotten")) // licznik uruchomień zostaje
+            db.delete("episodes", null, null) // rozmowy to też pamięć (spec, sekcja 9)
             db.execSQL("DROP TABLE IF EXISTS facts_v3")
             n
         }
@@ -216,7 +336,7 @@ class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = Memory
     }
 
     private companion object {
-        const val VERSION = 3
+        const val VERSION = 4
 
         // Starsze wersje SQLite na Androidzie przyjmują do 999 parametrów w zapytaniu.
         const val CHUNK = 500
@@ -260,6 +380,42 @@ class SqliteMemoryStore(context: Context, private val cfg: MemoryConfig = Memory
             )
             db.execSQL("CREATE INDEX concept_links_b ON concept_links(b)")
             db.execSQL("CREATE TABLE memory_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        }
+
+        /** Rozmowy i przypomnienia (wersja 4, jak schemat 6 hosta). */
+        fun createJournal(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE episodes (
+                    id         INTEGER PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    last_at    TEXT NOT NULL,
+                    turns      INTEGER NOT NULL CHECK (turns >= 1)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE episode_concepts (
+                    episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+                    key        TEXT NOT NULL REFERENCES concepts(key) ON DELETE CASCADE,
+                    PRIMARY KEY (episode_id, key)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX episode_concepts_key ON episode_concepts(key)")
+            db.execSQL(
+                """
+                CREATE TABLE reminders (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    due_at     TEXT NOT NULL,
+                    text       TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
+                    by         TEXT NOT NULL CHECK (by IN ('command', 'tool'))
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX reminders_due ON reminders(due_at)")
         }
     }
 }

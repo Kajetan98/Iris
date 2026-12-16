@@ -97,6 +97,25 @@ class ControllerTest {
     }
 
     @Test
+    fun `a reminder is spoken when idle and only shown during a turn`() = runTest {
+        val r = rig("Dzień dobry.")
+        r.controller.announce("Przypomnienie: wyjąć pranie.")
+        assertEquals(Phase.SPEAKING, r.state.phase)
+        assertEquals(listOf(Turn(-1, reply = "Przypomnienie: wyjąć pranie.")), r.state.turns)
+        r.speaker.done!!()
+        assertEquals(Phase.IDLE, r.state.phase)
+        r.controller.submit("Cześć")
+        assertEquals(Phase.THINKING, r.state.phase)
+        r.controller.announce("Przypomnienie o herbacie.") // w trakcie tury tylko napis, bez mowy
+        assertEquals(listOf("Przypomnienie: wyjąć pranie."), r.speaker.spoken)
+        advanceUntilIdle()
+        assertEquals(Phase.SPEAKING, r.state.phase)
+        r.speaker.done!!()
+        assertEquals(Phase.IDLE, r.state.phase) // tura kończy się mimo przypomnienia w środku
+        assertEquals(listOf(-1, 1, -2), r.state.turns.map { it.id })
+    }
+
+    @Test
     fun `the offline preference reaches the recognizer`() = runTest {
         val r = rig("x")
         r.controller.configure(ready = true, preferOffline = true)

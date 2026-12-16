@@ -129,6 +129,7 @@ class IrisController(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var counter = 0
+    private var announced = 0
     private var job: Job? = null
 
     /** Dotknięcie przycisku: zaczyna słuchanie, kończy je albo przerywa mowę. */
@@ -155,6 +156,18 @@ class IrisController(
             Phase.IDLE -> Unit
         }
         handle(t)
+    }
+
+    /**
+     * Przypomnienie przy otwartej aplikacji (spec, sekcja 14): napis w rozmowie i mowa, gdy aplikacja jest w spoczynku.
+     * Ma własną numerację (ujemną), żeby nie przerwać kończenia trwającej tury.
+     */
+    fun announce(text: String) {
+        val id = -(++announced)
+        _state.update { it.copy(turns = (it.turns + Turn(id, reply = text)).takeLast(MAX_TURNS)) }
+        if (_state.value.phase != Phase.IDLE || !speaker.available) return
+        _state.update { it.copy(phase = Phase.SPEAKING) }
+        speaker.speak(text) { _state.update { if (it.phase == Phase.SPEAKING) it.copy(phase = Phase.IDLE) else it } }
     }
 
     /** Użytkownik nie dał zgody na mikrofon. */

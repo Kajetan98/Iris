@@ -10,7 +10,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import pl.iris.core.AppInfo
 import pl.iris.core.conceptsCount
+import pl.iris.core.reminderSayText
 import pl.iris.core.exportMemory as buildMemoryExport
 import pl.iris.core.wakeListening
 import kotlinx.coroutines.flow.update
@@ -50,19 +52,29 @@ class AppContainer(private val app: Application) {
     /** Komunikat o wyborze modelu (np. zły plik); null, gdy nie ma czego pokazać. */
     val modelNotice = MutableStateFlow<String?>(null)
 
+    private val memoryStore = SqliteMemoryStore(app)
+    private val speaker = AndroidSpeaker(app)
+    val reminderAlarms = ReminderAlarms(app)
+
+    /** Przypomnienie ustawione bez zgody na powiadomienia: ekran prosi o nią (Android 13+). */
+    val notificationAsk = MutableStateFlow(false)
+
     val conversation = ConversationHost(
-        store = SqliteMemoryStore(app),
+        store = memoryStore,
         clock = SystemClock,
         transport = transport,
         scope = scope,
         initial = _settings.value,
         local = generator,
+        journal = memoryStore,
+        scheduler = reminderAlarms,
+        app = { AppInfo(updater.installedName, speaker.available, reminderAlarms.notificationsAllowed) },
     )
 
     val controller = IrisController(
         conversation = conversation,
         recognizer = AndroidRecognizer(app),
-        speaker = AndroidSpeaker(app),
+        speaker = speaker,
         scope = scope,
         ready = _settings.value.ready,
         preferOffline = _settings.value.preferOffline,
@@ -165,6 +177,35 @@ class AppContainer(private val app: Application) {
                 wakeNotice.value = "Nie udało się zainstalować modelu hasła (${e.javaClass.simpleName})."
             }
         }
+    }
+
+    init {
+        reminderAlarms.onNeedsNotifications = { notificationAsk.value = true }
+        scope.launch { rescheduleReminders() } // po aktualizacji i po zabiciu procesu alarmy mogą zniknąć
+    }
+
+    /**
+     * Alarm przypomnienia (spec, sekcja 14): przy otwartej aplikacji IRIS mówi je i pokazuje w rozmowie, w tle
+     * pokazuje powiadomienie. Bez zgody na powiadomienia przypomnienie czeka na następną odpowiedź rozmowy.
+     */
+    fun deliverReminder(id: Long) {
+        val reminder = runCatching { memoryStore.reminder(id) }.getOrNull() ?: return
+        val text = reminderSayText(reminder.text)
+        when {
+            foreground.value -> {
+                memoryStore.deleteReminder(id) // tekst znika po dostarczeniu
+                controller.announce(text)
+            }
+            reminderAlarms.notificationsAllowed -> {
+                memoryStore.deleteReminder(id)
+                reminderAlarms.notify(id, text)
+            }
+            else -> Unit
+        }
+    }
+
+    fun rescheduleReminders() {
+        runCatching { reminderAlarms.rescheduleAll(memoryStore.reminders()) }
     }
 
     init {
