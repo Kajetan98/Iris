@@ -129,6 +129,10 @@ class SoundDeviceBackend:
             raise AudioUnavailable(
                 f"sounddevice niedostępne ({e}); pip install sounddevice, na Linuksie także libportaudio2"
             ) from e
+        except Exception as e:  # PortAudioError przy imporcie: PortAudio nie startuje (np. brak serwera dźwięku)
+            if type(e).__name__ != "PortAudioError":
+                raise
+            raise AudioUnavailable(f"PortAudio nie startuje ({e}); sprawdź serwer dźwięku (PulseAudio, PipeWire)") from e
         self._sd = sd
         self._input_device = input_device
         self._output_device = output_device

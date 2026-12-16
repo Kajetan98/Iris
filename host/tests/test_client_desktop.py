@@ -270,3 +270,24 @@ def test_sounddevice_backend_on_alsa_null_device(tmp_path):
     if out.startswith("SKIP"):
         pytest.skip(out)
     assert r.returncode == 0 and out == "OK (320,) True", r.stderr[-500:]
+
+
+def test_portaudio_that_does_not_start_is_reported_as_unavailable(monkeypatch):
+    # Nowsze PortAudio z PulseAudio rzuca PortAudioError już przy imporcie, gdy nie ma serwera dźwięku.
+    import builtins
+
+    from client.audio import AudioUnavailable, SoundDeviceBackend
+
+    class PortAudioError(Exception):
+        pass
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "sounddevice":
+            raise PortAudioError("Error initializing PortAudio: Can't connect to server")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(AudioUnavailable, match="PortAudio nie startuje"):
+        SoundDeviceBackend()
