@@ -19,7 +19,7 @@ from host.core.config import MemoryConfig
 from host.core.continuity import Continuity
 from host.core.events import HostEvent
 from host.core.protocol import DecodedEvent
-from host.store.models import Concept, DeviceRow, Link, SessionRow, Snapshot, StoredEvent
+from host.store.models import Concept, DeviceRow, EpisodeRow, Link, Reminder, SessionRow, Snapshot, StoredEvent
 from host.store.schema import SchemaError, migrate
 
 __all__ = ["Store", "StoreError", "SchemaError"]
@@ -328,6 +328,10 @@ class Store:
         with self._lock:
             return _load_links_between(self._conn, list(keys))
 
+    def link_count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM concept_links").fetchone()[0]
+
     def all_links(self) -> list[Link]:
         with self._lock:
             return [_to_link(r) for r in self._conn.execute("SELECT * FROM concept_links").fetchall()]
@@ -356,13 +360,95 @@ class Store:
         return [found[k] for k in keys if k in found]
 
     def clear_memory(self) -> int:
-        """Usuwa całą pamięć: pojęcia, połączenia, licznik zapomnianych i dawne fakty (`facts_v3`)."""
+        """Usuwa całą pamięć: pojęcia, połączenia, rozmowy, licznik zapomnianych i dawne fakty (`facts_v3`)."""
         with self._lock, self._conn:
             count = self._conn.execute("DELETE FROM concepts").rowcount
             self._conn.execute("DELETE FROM concept_links")
             self._conn.execute("DELETE FROM memory_meta")
+            self._conn.execute("DELETE FROM episodes")  # rozmowy to też pamięć (spec, sekcja 9)
             self._conn.execute("DROP TABLE IF EXISTS facts_v3")
         return count
+
+    # --- rozmowy (epizody) ---
+
+    def latest_episode(self) -> EpisodeRow | None:
+        episodes = self.episodes(1)
+        return episodes[0] if episodes else None
+
+    def episodes(self, limit: int, *, keys: Iterable[str] | None = None) -> list[EpisodeRow]:
+        """Epizody od najnowszego; z `keys` tylko te, w których padło któreś z pojęć."""
+        args: list[Any] = []
+        where = ""
+        if keys is not None:
+            keys = list(dict.fromkeys(keys))
+            if not keys:
+                return []
+            where = f" WHERE id IN (SELECT episode_id FROM episode_concepts WHERE key IN ({','.join('?' * len(keys))}))"
+            args = list(keys)
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM episodes{where} ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
+            out = []
+            for r in rows:
+                found = [k for (k,) in self._conn.execute(
+                    "SELECT key FROM episode_concepts WHERE episode_id = ? ORDER BY rowid", (r["id"],))]
+                out.append(EpisodeRow(r["id"], _from_db(r["started_at"]), _from_db(r["last_at"]), r["turns"], tuple(found)))
+        return out
+
+    def episode_count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
+
+    def note_episode_turn(self, at: datetime, gap_s: float, keep: int) -> tuple[EpisodeRow, bool]:
+        """Wypowiedź w rozmowie: przedłuża ostatni epizod albo zaczyna nowy (spec, sekcja 9).
+        Zwraca epizod po zmianie i True, gdy jest nowy. Najstarsze ponad `keep` są usuwane."""
+        stamp = _to_db(at)
+        with self._lock, self._conn:
+            last = self._conn.execute("SELECT * FROM episodes ORDER BY id DESC LIMIT 1").fetchone()
+            if last is not None and (at - _from_db(last["last_at"])).total_seconds() <= gap_s:
+                self._conn.execute("UPDATE episodes SET last_at = ?, turns = turns + 1 WHERE id = ?", (stamp, last["id"]))
+                episode_id, fresh = last["id"], False
+            else:
+                episode_id = self._conn.execute(
+                    "INSERT INTO episodes(started_at, last_at, turns) VALUES (?, ?, 1)", (stamp, stamp)).lastrowid
+                fresh = True
+                self._conn.execute(
+                    "DELETE FROM episodes WHERE id NOT IN (SELECT id FROM episodes ORDER BY id DESC LIMIT ?)", (keep,))
+            row = self._conn.execute("SELECT * FROM episodes WHERE id = ?", (episode_id,)).fetchone()
+        return EpisodeRow(row["id"], _from_db(row["started_at"]), _from_db(row["last_at"]), row["turns"]), fresh
+
+    def add_episode_concepts(self, episode_id: int, keys: Iterable[str]) -> None:
+        """Pojęcia, które padły w epizodzie. Klucze spoza grafu są pomijane."""
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO episode_concepts(episode_id, key) "
+                "SELECT ?, key FROM concepts WHERE key = ? AND EXISTS (SELECT 1 FROM episodes WHERE id = ?)",
+                [(episode_id, k, episode_id) for k in dict.fromkeys(keys)],
+            )
+
+    # --- przypomnienia ---
+
+    def add_reminder(self, due: datetime, text: str, by: str, created: datetime) -> Reminder:
+        with self._lock, self._conn:
+            rid = self._conn.execute(
+                "INSERT INTO reminders(created_at, due_at, text, by) VALUES (?, ?, ?, ?)",
+                (_to_db(created), _to_db(due), text, by),
+            ).lastrowid
+        return Reminder(rid, created, due, text, by)
+
+    def reminders(self, *, due_before: datetime | None = None) -> list[Reminder]:
+        """Oczekujące przypomnienia rosnąco po terminie; z `due_before` tylko te, których termin minął."""
+        where, args = ("", []) if due_before is None else (" WHERE due_at <= ?", [_to_db(due_before)])
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM reminders{where} ORDER BY due_at, id", args).fetchall()
+        return [Reminder(r["id"], _from_db(r["created_at"]), _from_db(r["due_at"]), r["text"], r["by"]) for r in rows]
+
+    def delete_reminder(self, reminder_id: int) -> bool:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,)).rowcount > 0
+
+    def clear_reminders(self) -> int:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM reminders").rowcount
 
     def concept_count(self) -> int:
         with self._lock:

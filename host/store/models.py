@@ -64,3 +64,25 @@ class Link:
     b: str
     strength: float
     last_used: datetime
+
+
+@dataclass(frozen=True)
+class EpisodeRow:
+    """Rozmowa (spec, sekcja 9, "Rozmowy"): czas, liczba wypowiedzi i klucze pojęć, bez tekstu."""
+
+    id: int
+    started_at: datetime
+    last_at: datetime
+    turns: int
+    keys: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Reminder:
+    """Przypomnienie (spec, sekcja 9, "Przypomnienia"). Tekst żyje tylko do dostarczenia."""
+
+    id: int
+    created_at: datetime
+    due_at: datetime
+    text: str
+    by: str  # command | tool

@@ -75,6 +75,10 @@ class DrivesConfig(_Model):
 class InitiativeConfig(_Model):
     max_per_hour: int = Field(2, ge=0)
     quiet: bool = False
+    # Przypomnienia (spec, sekcja 9) i komunikaty o stanie urządzeń (sekcja 8; ADR-0003).
+    announce: bool = True  # komunikaty o baterii i temperaturze aktywnego urządzenia
+    max_reminders: int = Field(50, ge=0)
+    reminder_keep_days: float = Field(7.0, gt=0)
 
 
 # Rdzenie słów danych wrażliwych: z nimi pamięć nie uczy się sama (spec, sekcja 9).
@@ -151,6 +155,8 @@ class MemoryConfig(_Model):
     answer_window_s: float = Field(120.0, gt=0)
     feedback: bool = True  # pochwała i krytyka ostatniej odpowiedzi zmieniają siłę przypomnianych pojęć
     feedback_down: float = Field(0.2, gt=0, le=1)
+    episode_gap_s: float = Field(1800.0, gt=0)  # przerwa, po której wypowiedź zaczyna nową rozmowę (sekcja 9)
+    max_episodes: int = Field(200, ge=1)
     sensitive_words: list[str] = SENSITIVE_STEMS
     domain_words: dict[str, list[str]] = DOMAIN_WORDS
     stop_words: list[str] = MEMORY_STOP_WORDS

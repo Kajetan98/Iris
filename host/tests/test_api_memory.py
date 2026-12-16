@@ -344,7 +344,7 @@ def test_facts_from_version_3_teach_the_graph_and_stay_in_facts_v3(tmp_path):
     assert sorted(c.label for c in concepts.values()) == [
         "biorę", "burek", "ciśnienie", "imieniu", "lata", "leki", "pies", "psa"]
     assert concepts["burek"].hits == 2 and concepts["burek"].strength == pytest.approx(0.35 * 0.5 ** (1 / 14) * 0.6 + 0.4)
-    assert store.has_facts_v3() and conn_version(path) == 5
+    assert store.has_facts_v3() and conn_version(path) == 6
     assert ("burek", "pies") in store.links_between(["pies", "burek"])
     store.close()
 
@@ -386,7 +386,7 @@ def test_version_4_keys_are_recomputed_with_the_new_stem(tmp_path):
     assert (concepts["kaw"].label, concepts["kaw"].hits, concepts["kaw"].strength) == ("kawie", 4, 0.5)
     assert concepts["kaw"].domains == {"ty": 3}
     assert [(l.a, l.b) for l in store.all_links()] == [("kaw", "rok")]
-    assert store.forgotten_count() == 7 and conn_version(path) == 5
+    assert store.forgotten_count() == 7 and conn_version(path) == 6
     store.close()
 
 

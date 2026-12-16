@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _V1 = """
 CREATE TABLE sessions (
@@ -107,6 +107,31 @@ _V4 = [
 ]
 
 
+# Wersja 6: rozmowy (epizody) i przypomnienia (docs/spec.md, sekcja 9; ADR-0003). Bez danych do przeniesienia.
+_V6 = [
+    """CREATE TABLE episodes (
+        id         INTEGER PRIMARY KEY,
+        started_at TEXT NOT NULL,
+        last_at    TEXT NOT NULL,
+        turns      INTEGER NOT NULL CHECK (turns >= 1)
+    )""",
+    """CREATE TABLE episode_concepts (
+        episode_id INTEGER NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        key        TEXT NOT NULL REFERENCES concepts(key) ON DELETE CASCADE,
+        PRIMARY KEY (episode_id, key)
+    )""",
+    "CREATE INDEX episode_concepts_key ON episode_concepts(key)",
+    """CREATE TABLE reminders (
+        id         INTEGER PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        due_at     TEXT NOT NULL,
+        text       TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
+        by         TEXT NOT NULL CHECK (by IN ('command', 'tool'))
+    )""",
+    "CREATE INDEX reminders_due ON reminders(due_at)",
+]
+
+
 class SchemaError(Exception):
     pass
 
@@ -138,6 +163,9 @@ def migrate(
         version = 4
     if version == 4:
         _step(conn, 5, [], on_v5)
+        version = 5
+    if version == 5:
+        _step(conn, 6, _V6, None)
 
 
 def _step(conn: sqlite3.Connection, target: int, statements: list[str],
