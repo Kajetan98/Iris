@@ -126,7 +126,7 @@ class ChatTest {
         val remote = rig(listOf("Dobrze."), remote = true, tools = true)
         remote.turn("zapamiętaj, że lampa stoi w salonie")
         remote.turn("Gdzie stoi lampa?")
-        assertEquals(listOf("iris_remember"), remote.engine.offered.first())
+        assertEquals(listOf("iris_remember", "iris_status", "iris_remind"), remote.engine.offered.first()) // bez iris_recall i iris_history
         assertFalse("Pamięć IRIS" in remote.engine.chatCalls.first().second.last().content)
         val local = rig(listOf("Dobrze."))
         local.turn("zapamiętaj, że lampa stoi w salonie")

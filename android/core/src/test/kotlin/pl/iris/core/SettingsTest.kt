@@ -56,13 +56,13 @@ class SettingsTest {
         assertEquals("Dobrze.", host.say("Cześć").text)
         val first = Json.parseToJsonElement(transport.requests.last().body).jsonObject
         assertFalse("burka" in first.toString()) // pamięć wyłączona: pojęcia nie wychodzą do chmury
-        assertEquals(listOf("iris_remember"), first.getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content })
+        assertEquals(listOf("iris_remember", "iris_status", "iris_remind"), first.getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content })
 
         assertFalse("anthropic-workspace-id" in transport.requests.last().headers)
         host.update(Settings(apiKey = "sk-ant-test", workspaceId = "wrkspc_01ABC", useMemory = true))
         host.say("Cześć jeszcze raz")
         val second = Json.parseToJsonElement(transport.requests.last().body).jsonObject
-        assertEquals(listOf("iris_recall", "iris_remember"), second.getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content })
+        assertEquals(listOf("iris_recall", "iris_remember", "iris_history", "iris_status", "iris_remind"), second.getValue("tools").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content })
         assertEquals("sk-ant-test", transport.requests.last().headers["x-api-key"])
         assertEquals("wrkspc_01ABC", transport.requests.last().headers["anthropic-workspace-id"])
         assertEquals(DEFAULT_CLAUDE_MODEL, second.getValue("model").jsonPrimitive.content)

@@ -21,6 +21,7 @@ from host.brain.prompt import clean_for_speech
 from host.core import memory as m
 from host.core.clock import ManualClock
 from host.core.config import (
+    InitiativeConfig,
     DOMAIN_WORDS,
     MEMORY_DOMAINS,
     MEMORY_STOP_WORDS,
@@ -279,6 +280,76 @@ def scenario() -> list[dict[str, Any]]:
     return steps
 
 
+REMINDER_TEXTS = [
+    "Przypomnij mi za 10 minut, że wyjąć pranie.", "przypomnij mi o wyjęciu prania o 18:30",
+    "Przypomnij mi jutro o 9, żeby zadzwonić do mamy", "przypomnij mi o 16 zadzwonić", "przypomnij mi dziś o 16 zadzwonić",
+    "przypomnij mi o ósmej o leku", "przypomnij mi o dwudziestej pierwszej trzydzieści wyłączyć piekarnik",
+    "Iris, przypomnij mi za pół godziny o spotkaniu", "Przypomnij mi za kwadrans o herbacie",
+    "przypomnij mi za półtorej godziny wyjść", "przypomnij mi za dwie godziny wyjść z psem",
+    "przypomnij mi za czterdzieści pięć minut wyjść", "przypomnij mi za godzinę o praniu", "przypomnij mi za tydzień o przeglądzie",
+    "przypomnij o 7.45 jutro budzik", "przypomnij mi pojutrze o 10:00 o fryzjerze", "PRZYPOMNIJ MI ZA 3 DNI O ŻÓŁWIU",
+    "przypomnij mi za 5 sekund test", "przypomnij mi za 40 dni coś", "przypomnij mi za 10 minut",
+    "Przypomnij mi, jak się nazywa stolica Francji", "przypomnij mi o 25 coś", "Za 10 minut wyjmij pranie",
+    "jakie mam przypomnienia?", "Moje przypomnienia", "Usuń wszystkie przypomnienia", "anuluj przypomnienia.",
+    "przypomnij mi o 18 30 o meczu", "przypomnij się jutro o 7:05, abym wziął klucze",
+]
+WHEN_TEXTS = ["za 10 minut", "jutro o 9", "o 23:59", "o 0", "dzisiaj o 17:06", "kiedyś", "za minutę", "za dzień",
+              "o godzinie 7", "za 2 tygodnie", "za sekundę", "o dwunastej piętnaście"]
+
+
+def awareness() -> dict[str, Any]:
+    """Reguły z host/core/awareness.py (spec, sekcje 8, 9 i 14), z czasem lokalnym w strefie +01:00."""
+    from host.core import awareness as a
+
+    tz = timezone(timedelta(hours=1))
+    now = datetime(2026, 12, 16, 17, 5, 30, tzinfo=tz)
+
+    def local(dt: datetime | None) -> str | None:
+        return None if dt is None else dt.astimezone(tz).isoformat(timespec="seconds")
+
+    commands = []
+    for t in REMINDER_TEXTS:
+        c = a.parse_reminder(t, now)
+        commands.append({"text": t, "out": None if c is None else
+                         {"kind": c.kind, "due": local(c.due), "text": c.text, "reason": c.reason}})
+    whens = []
+    for t in WHEN_TEXTS:
+        w = a.find_when(t, now)
+        whens.append({"text": t, "out": None if w is None else local(w.due)})
+    days = [now - timedelta(days=d, hours=h) for d, h in ((0, 0), (1, 0), (2, 0), (5, 0), (6, 0), (7, 0), (400, 0), (-1, 0),
+                                                         (-2, 0), (-3, 0), (0, 18))] + [datetime(2026, 12, 16, 23, 30, tzinfo=timezone.utc)]
+    labels = [{"dt": local(d), "day": a.day_label(d, now), "at": a.at_label(d, now), "clock": a.clock_label(d, now)} for d in days]
+    ep = a.Episode(3, now - timedelta(days=1, minutes=45), now - timedelta(days=1), 6, ("kawa", "basen", "a", "b", "c", "d", "e"))
+    one = a.Episode(4, now - timedelta(minutes=10), now, 1, ())
+    episodes = [
+        {"id": e.id, "started_at": local(e.started_at), "last_at": local(e.last_at), "turns": e.turns, "labels": list(e.labels),
+         "with": a.describe_episode(e, now, with_concepts=True), "without": a.describe_episode(e, now, with_concepts=False),
+         "conversation": a.conversation_line(e, now), "previous": a.previous_line(e, now, with_concepts=True)}
+        for e in (ep, one)
+    ]
+    dues = [now + timedelta(hours=1), now + timedelta(days=1)]
+    return {
+        "now": local(now),
+        "when": whens,
+        "commands": commands,
+        "labels": labels,
+        "durations": [{"s": x, "out": a.duration_label(x)} for x in (0, 59, 60, 3599, 3600, 7500, 86399, 86400, 200000)],
+        "turns": [{"n": n, "out": a.turns_text(n)} for n in (1, 2, 5, 12, 22)],
+        "continues": [{"gap_s": g, "after_s": x, "out": a.continues(ep, ep.last_at + timedelta(seconds=x), g)}
+                      for g, x in ((1800, 1800), (1800, 1801), (60, 0))],
+        "episodes": episodes,
+        "history_empty": a.history_text([], now),
+        "texts": {
+            "set": a.reminder_set_text(dues[0], now),
+            "list": [a.reminder_list_text(d, now) for d in ([], dues[:1], dues)],
+            "cancel": [a.reminder_cancel_text(n) for n in (0, 3)],
+            "say": [a.reminder_say_text(t) for t in ("wyjąć pranie", "o spotkaniu", "O leku")],
+            "late": [{"text": t, "due": local(d), "out": a.reminder_late_text(t, d, now)}
+                     for t, d in (("o leku", now - timedelta(hours=1)), ("lek", now - timedelta(days=1)))],
+        },
+    }
+
+
 def migration() -> dict[str, Any]:
     """Migracja faktów z wersji 3 do grafu prawdziwą ścieżką hosta (Store na bazie w wersji 3)."""
     import sqlite3
@@ -310,7 +381,9 @@ def defaults() -> dict[str, Any]:
     return {
         "memory": {k: getattr(cfg, k) for k in ("enabled", "infer", "half_life_days", "initial", "gain_concept", "gain_link",
                                                 "gain_recall", "forget_below", "prune_every_s", "max_concepts", "recall_k",
-                                                "answer_window_s", "feedback", "feedback_down")},
+                                                "answer_window_s", "feedback", "feedback_down", "episode_gap_s",
+                                                "max_episodes")},
+        "reminders": {"max_reminders": InitiativeConfig().max_reminders, "keep_days": InitiativeConfig().reminder_keep_days},
         "llm": {k: getattr(llm, k) for k in ("max_tokens", "timeout_s", "retries", "history_turns", "send_memory", "tools",
                                              "max_tool_rounds", "effort", "thinking_headroom_tokens", "fallbacks")},
         "sensitive_words": SENSITIVE_STEMS,
@@ -328,6 +401,7 @@ def render() -> str:
         "rules": rules(),
         "scenario": scenario(),
         "migration": migration(),
+        "awareness": awareness(),
     }
     return json.dumps(data, ensure_ascii=False, indent=1, sort_keys=False) + "\n"
 

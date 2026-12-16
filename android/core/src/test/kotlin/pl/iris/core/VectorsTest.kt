@@ -89,6 +89,11 @@ class VectorsTest {
         assertEquals(m.getValue("answer_window_s").jsonPrimitive.double, cfg.answerWindowS)
         assertEquals(m.getValue("feedback").jsonPrimitive.boolean, cfg.feedback)
         assertEquals(m.getValue("feedback_down").jsonPrimitive.double, cfg.feedbackDown)
+        assertEquals(m.getValue("episode_gap_s").jsonPrimitive.double, cfg.episodeGapS)
+        assertEquals(m.getValue("max_episodes").jsonPrimitive.int, cfg.maxEpisodes)
+        val r = d.obj("reminders")
+        assertEquals(r.getValue("max_reminders").jsonPrimitive.int, ReminderConfig().maxReminders)
+        assertEquals(r.getValue("keep_days").jsonPrimitive.double, ReminderConfig().keepDays)
         val l = d.obj("llm")
         val llm = LlmConfig()
         assertEquals(l.getValue("max_tokens").jsonPrimitive.int, llm.maxTokens)
@@ -248,5 +253,60 @@ class VectorsTest {
         migrateFacts(m.getValue("facts").objs().map { LegacyFact(it.str("text"), time(it.str("updated_at"))) }, store)
         assertConcepts(m.getValue("concepts"), store.concepts().values.sortedBy { it.key }, "migracja")
         assertLinks(m.getValue("links"), store.allLinks().sortedWith(compareBy<Link> { it.a }.thenBy { it.b }), "migracja")
+    }
+
+    @Test
+    fun `awareness rules equal the host`() {
+        val aw = root.obj("awareness")
+        fun zoned(text: String): java.time.ZonedDateTime = java.time.OffsetDateTime.parse(text).toZonedDateTime()
+        fun instant(text: String): Instant = java.time.OffsetDateTime.parse(text).toInstant()
+        fun local(dt: java.time.ZonedDateTime?): String? = dt?.format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+        val now = zoned(aw.str("now"))
+        for (c in aw.getValue("when").objs()) {
+            assertEquals(c.strOrNull("out"), local(findWhen(c.str("text"), now)?.due), c.str("text"))
+        }
+        for (c in aw.getValue("commands").objs()) {
+            val got = parseReminder(c.str("text"), now)
+            val out = c["out"]
+            if (out is JsonNull) {
+                assertNull(got, c.str("text"))
+                continue
+            }
+            val o = out!!.jsonObject
+            assertEquals(o.str("kind"), got?.kind?.name?.lowercase(), c.str("text"))
+            assertEquals(o.strOrNull("due"), local(got?.due), c.str("text"))
+            assertEquals(o.str("text"), got?.text, c.str("text"))
+            assertEquals(o.str("reason"), got?.reason, c.str("text"))
+        }
+        for (c in aw.getValue("labels").objs()) {
+            val dt = instant(c.str("dt"))
+            assertEquals(c.str("day"), dayLabel(dt, now), c.str("dt"))
+            assertEquals(c.str("at"), atLabel(dt, now), c.str("dt"))
+            assertEquals(c.str("clock"), clockLabel(dt, now), c.str("dt"))
+        }
+        for (c in aw.getValue("durations").objs()) assertEquals(c.str("out"), durationLabel(c.getValue("s").jsonPrimitive.double))
+        for (c in aw.getValue("turns").objs()) assertEquals(c.str("out"), turnsText(c.getValue("n").jsonPrimitive.int))
+        val episodes = aw.getValue("episodes").objs().map {
+            Episode(it.getValue("id").jsonPrimitive.content.toLong(), instant(it.str("started_at")), instant(it.str("last_at")),
+                it.getValue("turns").jsonPrimitive.int, it.getValue("labels").strings())
+        }
+        for ((e, c) in episodes.zip(aw.getValue("episodes").objs())) {
+            assertEquals(c.str("with"), describeEpisode(e, now, withConcepts = true))
+            assertEquals(c.str("without"), describeEpisode(e, now, withConcepts = false))
+            assertEquals(c.str("conversation"), conversationLine(e, now))
+            assertEquals(c.str("previous"), previousLine(e, now, withConcepts = true))
+        }
+        for (c in aw.getValue("continues").objs()) {
+            val at = episodes[0].lastAt.plusSeconds(c.getValue("after_s").jsonPrimitive.content.toLong())
+            assertEquals(c.getValue("out").jsonPrimitive.boolean, continues(episodes[0], at, c.getValue("gap_s").jsonPrimitive.double))
+        }
+        assertEquals(aw.str("history_empty"), historyText(emptyList(), now))
+        val t = aw.obj("texts")
+        val dues = listOf(now.toInstant().plusSeconds(3600), now.toInstant().plusSeconds(86400))
+        assertEquals(t.str("set"), reminderSetText(dues[0], now))
+        assertEquals(t.getValue("list").strings(), listOf(emptyList(), dues.take(1), dues).map { reminderListText(it, now) })
+        assertEquals(t.getValue("cancel").strings(), listOf(0, 3).map { reminderCancelText(it) })
+        assertEquals(t.getValue("say").strings(), listOf("wyjąć pranie", "o spotkaniu", "O leku").map { reminderSayText(it) })
+        for (c in t.getValue("late").objs()) assertEquals(c.str("out"), reminderLateText(c.str("text"), instant(c.str("due")), now))
     }
 }

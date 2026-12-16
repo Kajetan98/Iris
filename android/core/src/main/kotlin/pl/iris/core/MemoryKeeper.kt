@@ -23,6 +23,10 @@ class MemoryKeeper(
     private var recalled: List<String> = emptyList() // klucze przypomniane do ostatniej odpowiedzi LLM
     private var lastPrune: Double? = null
 
+    /** Klucze pojęć nauczonych w rozmowie (bieżąca rozmowa, spec, sekcja 9) i wyczyszczenie pamięci. */
+    var onLearned: ((List<String>) -> Unit)? = null
+    var onCleared: (() -> Unit)? = null
+
     val enabled: Boolean get() = cfg.enabled
 
     private fun now(): Instant = clock.now().toMillisPrecision()
@@ -35,6 +39,7 @@ class MemoryKeeper(
         if (plan.concepts.isEmpty()) return plan
         return try {
             store.save(plan.concepts, plan.links)
+            onLearned?.invoke(plan.concepts.map { it.key })
             plan
         } catch (_: Exception) {
             LearnPlan(domain = plan.domain, stored = false) // błąd zapisu: nic nie zapamiętano
@@ -58,7 +63,7 @@ class MemoryKeeper(
 
     fun forget(keys: List<String>): List<Concept> = store.deleteConcepts(keys)
 
-    fun clear(): Int = store.clear()
+    fun clear(): Int = store.clear().also { onCleared?.invoke() }
 
     /** Przy pierwszym wywołaniu i co `pruneEveryS`: usuwa pojęcia i połączenia poniżej progu. */
     fun maybePrune() {
@@ -92,10 +97,13 @@ class MemoryKeeper(
         return FORGET_ALL_DONE
     }
 
-    /** Polecenie pamięci albo reakcja na ostatnią odpowiedź; null, gdy wypowiedź trafia do LLM. */
-    fun command(text: String): String? {
+    /**
+     * Polecenie pamięci albo (przy [withFeedback]) reakcja na ostatnią odpowiedź; null, gdy wypowiedź trafia dalej.
+     * [Chat] sprawdza reakcje osobno, po poleceniach przypomnień (spec, sekcja 9).
+     */
+    fun command(text: String, withFeedback: Boolean = true): String? {
         if (!enabled) return null
-        val cmd = parseCommand(text) ?: return feedback(text)
+        val cmd = parseCommand(text) ?: return if (withFeedback) feedback(text) else null
         return when (cmd.kind) {
             MemoryKind.REMEMBER -> {
                 val plan = teach(cmd.text)

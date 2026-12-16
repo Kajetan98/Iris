@@ -16,7 +16,13 @@
    "recall_k": 8,
    "answer_window_s": 120.0,
    "feedback": true,
-   "feedback_down": 0.2
+   "feedback_down": 0.2,
+   "episode_gap_s": 1800.0,
+   "max_episodes": 200
+  },
+  "reminders": {
+   "max_reminders": 50,
+   "keep_days": 7.0
   },
   "llm": {
    "max_tokens": 300,
@@ -4712,5 +4718,519 @@
     "last_used": "2026-10-03T12:00:00.000+00:00"
    }
   ]
+ },
+ "awareness": {
+  "now": "2026-12-16T17:05:30+01:00",
+  "when": [
+   {
+    "text": "za 10 minut",
+    "out": "2026-12-16T17:15:30+01:00"
+   },
+   {
+    "text": "jutro o 9",
+    "out": "2026-12-17T09:00:00+01:00"
+   },
+   {
+    "text": "o 23:59",
+    "out": "2026-12-16T23:59:00+01:00"
+   },
+   {
+    "text": "o 0",
+    "out": "2026-12-17T00:00:00+01:00"
+   },
+   {
+    "text": "dzisiaj o 17:06",
+    "out": "2026-12-16T17:06:00+01:00"
+   },
+   {
+    "text": "kiedyś",
+    "out": null
+   },
+   {
+    "text": "za minutę",
+    "out": "2026-12-16T17:06:30+01:00"
+   },
+   {
+    "text": "za dzień",
+    "out": "2026-12-17T17:05:30+01:00"
+   },
+   {
+    "text": "o godzinie 7",
+    "out": "2026-12-17T07:00:00+01:00"
+   },
+   {
+    "text": "za 2 tygodnie",
+    "out": "2026-12-30T17:05:30+01:00"
+   },
+   {
+    "text": "za sekundę",
+    "out": "2026-12-16T17:05:31+01:00"
+   },
+   {
+    "text": "o dwunastej piętnaście",
+    "out": "2026-12-17T12:15:00+01:00"
+   }
+  ],
+  "commands": [
+   {
+    "text": "Przypomnij mi za 10 minut, że wyjąć pranie.",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T17:15:30+01:00",
+     "text": "wyjąć pranie",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi o wyjęciu prania o 18:30",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T18:30:00+01:00",
+     "text": "o wyjęciu prania",
+     "reason": ""
+    }
+   },
+   {
+    "text": "Przypomnij mi jutro o 9, żeby zadzwonić do mamy",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-17T09:00:00+01:00",
+     "text": "zadzwonić do mamy",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi o 16 zadzwonić",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-17T16:00:00+01:00",
+     "text": "zadzwonić",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi dziś o 16 zadzwonić",
+    "out": {
+     "kind": "bad",
+     "due": null,
+     "text": "",
+     "reason": "Mogę przypomnieć najwcześniej za 10 sekund i najpóźniej za 30 dni."
+    }
+   },
+   {
+    "text": "przypomnij mi o ósmej o leku",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-17T08:00:00+01:00",
+     "text": "o leku",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi o dwudziestej pierwszej trzydzieści wyłączyć piekarnik",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T21:30:00+01:00",
+     "text": "wyłączyć piekarnik",
+     "reason": ""
+    }
+   },
+   {
+    "text": "Iris, przypomnij mi za pół godziny o spotkaniu",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T17:35:30+01:00",
+     "text": "o spotkaniu",
+     "reason": ""
+    }
+   },
+   {
+    "text": "Przypomnij mi za kwadrans o herbacie",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T17:20:30+01:00",
+     "text": "o herbacie",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi za półtorej godziny wyjść",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T18:35:30+01:00",
+     "text": "wyjść",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi za dwie godziny wyjść z psem",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T19:05:30+01:00",
+     "text": "wyjść z psem",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi za czterdzieści pięć minut wyjść",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T17:50:30+01:00",
+     "text": "wyjść",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi za godzinę o praniu",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T18:05:30+01:00",
+     "text": "o praniu",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi za tydzień o przeglądzie",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-23T17:05:30+01:00",
+     "text": "o przeglądzie",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij o 7.45 jutro budzik",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-17T07:45:00+01:00",
+     "text": "budzik",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi pojutrze o 10:00 o fryzjerze",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-18T10:00:00+01:00",
+     "text": "o fryzjerze",
+     "reason": ""
+    }
+   },
+   {
+    "text": "PRZYPOMNIJ MI ZA 3 DNI O ŻÓŁWIU",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-19T17:05:30+01:00",
+     "text": "O ŻÓŁWIU",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi za 5 sekund test",
+    "out": {
+     "kind": "bad",
+     "due": null,
+     "text": "",
+     "reason": "Mogę przypomnieć najwcześniej za 10 sekund i najpóźniej za 30 dni."
+    }
+   },
+   {
+    "text": "przypomnij mi za 40 dni coś",
+    "out": {
+     "kind": "bad",
+     "due": null,
+     "text": "",
+     "reason": "Mogę przypomnieć najwcześniej za 10 sekund i najpóźniej za 30 dni."
+    }
+   },
+   {
+    "text": "przypomnij mi za 10 minut",
+    "out": {
+     "kind": "bad",
+     "due": null,
+     "text": "",
+     "reason": "Powiedz, o czym przypomnieć, np.: przypomnij mi za 10 minut, że wyjąć pranie."
+    }
+   },
+   {
+    "text": "Przypomnij mi, jak się nazywa stolica Francji",
+    "out": null
+   },
+   {
+    "text": "przypomnij mi o 25 coś",
+    "out": null
+   },
+   {
+    "text": "Za 10 minut wyjmij pranie",
+    "out": null
+   },
+   {
+    "text": "jakie mam przypomnienia?",
+    "out": {
+     "kind": "list",
+     "due": null,
+     "text": "",
+     "reason": ""
+    }
+   },
+   {
+    "text": "Moje przypomnienia",
+    "out": {
+     "kind": "list",
+     "due": null,
+     "text": "",
+     "reason": ""
+    }
+   },
+   {
+    "text": "Usuń wszystkie przypomnienia",
+    "out": {
+     "kind": "cancel",
+     "due": null,
+     "text": "",
+     "reason": ""
+    }
+   },
+   {
+    "text": "anuluj przypomnienia.",
+    "out": {
+     "kind": "cancel",
+     "due": null,
+     "text": "",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij mi o 18 30 o meczu",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-16T18:30:00+01:00",
+     "text": "o meczu",
+     "reason": ""
+    }
+   },
+   {
+    "text": "przypomnij się jutro o 7:05, abym wziął klucze",
+    "out": {
+     "kind": "set",
+     "due": "2026-12-17T07:05:00+01:00",
+     "text": "wziął klucze",
+     "reason": ""
+    }
+   }
+  ],
+  "labels": [
+   {
+    "dt": "2026-12-16T17:05:30+01:00",
+    "day": "dziś",
+    "at": "dziś o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-15T17:05:30+01:00",
+    "day": "wczoraj",
+    "at": "wczoraj o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-14T17:05:30+01:00",
+    "day": "przedwczoraj",
+    "at": "przedwczoraj o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-11T17:05:30+01:00",
+    "day": "5 dni temu",
+    "at": "5 dni temu o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-10T17:05:30+01:00",
+    "day": "6 dni temu",
+    "at": "6 dni temu o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-09T17:05:30+01:00",
+    "day": "9 grudnia",
+    "at": "9 grudnia o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2025-11-11T17:05:30+01:00",
+    "day": "11 listopada 2025",
+    "at": "11 listopada 2025 o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-17T17:05:30+01:00",
+    "day": "jutro",
+    "at": "jutro o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-18T17:05:30+01:00",
+    "day": "pojutrze",
+    "at": "pojutrze o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-19T17:05:30+01:00",
+    "day": "19 grudnia",
+    "at": "19 grudnia o 17:05",
+    "clock": "17:05"
+   },
+   {
+    "dt": "2026-12-15T23:05:30+01:00",
+    "day": "wczoraj",
+    "at": "wczoraj o 23:05",
+    "clock": "23:05"
+   },
+   {
+    "dt": "2026-12-17T00:30:00+01:00",
+    "day": "jutro",
+    "at": "jutro o 0:30",
+    "clock": "0:30"
+   }
+  ],
+  "durations": [
+   {
+    "s": 0,
+    "out": "mniej niż minuta"
+   },
+   {
+    "s": 59,
+    "out": "mniej niż minuta"
+   },
+   {
+    "s": 60,
+    "out": "1 min"
+   },
+   {
+    "s": 3599,
+    "out": "59 min"
+   },
+   {
+    "s": 3600,
+    "out": "1 h 0 min"
+   },
+   {
+    "s": 7500,
+    "out": "2 h 5 min"
+   },
+   {
+    "s": 86399,
+    "out": "23 h 59 min"
+   },
+   {
+    "s": 86400,
+    "out": "1 d 0 h"
+   },
+   {
+    "s": 200000,
+    "out": "2 d 7 h"
+   }
+  ],
+  "turns": [
+   {
+    "n": 1,
+    "out": "1 wypowiedź"
+   },
+   {
+    "n": 2,
+    "out": "2 wypowiedzi"
+   },
+   {
+    "n": 5,
+    "out": "5 wypowiedzi"
+   },
+   {
+    "n": 12,
+    "out": "12 wypowiedzi"
+   },
+   {
+    "n": 22,
+    "out": "22 wypowiedzi"
+   }
+  ],
+  "continues": [
+   {
+    "gap_s": 1800,
+    "after_s": 1800,
+    "out": true
+   },
+   {
+    "gap_s": 1800,
+    "after_s": 1801,
+    "out": false
+   },
+   {
+    "gap_s": 60,
+    "after_s": 0,
+    "out": true
+   }
+  ],
+  "episodes": [
+   {
+    "id": 3,
+    "started_at": "2026-12-15T16:20:30+01:00",
+    "last_at": "2026-12-15T17:05:30+01:00",
+    "turns": 6,
+    "labels": [
+     "kawa",
+     "basen",
+     "a",
+     "b",
+     "c",
+     "d",
+     "e"
+    ],
+    "with": "wczoraj o 16:20, 6 wypowiedzi, pojęcia: kawa, basen, a, b, c, d",
+    "without": "wczoraj o 16:20, 6 wypowiedzi",
+    "conversation": "Rozmowa: od 16:20, wypowiedź nr 6",
+    "previous": "Poprzednia rozmowa: wczoraj o 16:20, 6 wypowiedzi, pojęcia: kawa, basen, a, b, c, d"
+   },
+   {
+    "id": 4,
+    "started_at": "2026-12-16T16:55:30+01:00",
+    "last_at": "2026-12-16T17:05:30+01:00",
+    "turns": 1,
+    "labels": [],
+    "with": "dziś o 16:55, 1 wypowiedź",
+    "without": "dziś o 16:55, 1 wypowiedź",
+    "conversation": "Rozmowa: od 16:55, wypowiedź nr 1",
+    "previous": "Poprzednia rozmowa: dziś o 16:55, 1 wypowiedź"
+   }
+  ],
+  "history_empty": "Nie pamiętam takiej rozmowy.",
+  "texts": {
+   "set": "Dobrze, przypomnę dziś o 18:05.",
+   "list": [
+    "Nie masz przypomnień.",
+    "Masz 1 przypomnienie: dziś o 18:05.",
+    "Masz 2 przypomnienia: dziś o 18:05, jutro o 17:05."
+   ],
+   "cancel": [
+    "Nie masz przypomnień.",
+    "Usunięte przypomnienia: 3."
+   ],
+   "say": [
+    "Przypomnienie: wyjąć pranie.",
+    "Przypomnienie o spotkaniu.",
+    "Przypomnienie O leku."
+   ],
+   "late": [
+    {
+     "text": "o leku",
+     "due": "2026-12-16T16:05:30+01:00",
+     "out": "Zaległe przypomnienie z 16:05 o leku."
+    },
+    {
+     "text": "lek",
+     "due": "2026-12-15T17:05:30+01:00",
+     "out": "Zaległe przypomnienie z wczoraj o 17:05: lek."
+    }
+   ]
+  }
  }
 }

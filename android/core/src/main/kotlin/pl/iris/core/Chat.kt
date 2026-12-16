@@ -9,13 +9,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Rozmowa widziana z interfejsu: tura, stan pamięci i usuwanie pojęcia. */
+/** Rozmowa widziana z interfejsu: tura, stan pamięci, usuwanie pojęcia, przypomnienia i rozmowy. */
 interface Conversation {
     suspend fun say(text: String): ChatReply
 
     suspend fun memory(): MemoryView
 
     suspend fun forget(key: String): Boolean
+
+    /** Oczekujące przypomnienia rosnąco po terminie (ekran pamięci). */
+    suspend fun reminders(): List<Reminder> = emptyList()
+
+    suspend fun cancelReminder(id: Long): Boolean = false
+
+    /** Ostatnie rozmowy od najnowszej (ekran pamięci). */
+    suspend fun episodes(limit: Int): List<Episode> = emptyList()
 }
 
 /** Odpowiedź tury rozmowy. `model` jest null dla odpowiedzi programu bez LLM (polecenia pamięci). */
@@ -30,9 +38,9 @@ enum class ChatErrorKind { REFUSED, UNAVAILABLE, CONFIG, FAILED }
 class ChatError(val kind: ChatErrorKind, message: String) : Exception(message)
 
 /**
- * Jedna tura rozmowy (kolejność jak w HostService.chat, spec sekcje 9 i 14): odpowiedź na pytanie
- * z "zapomnij wszystko", polecenia pamięci i reakcje, LLM z narzędziami pamięci, nauka z wypowiedzi w tle
- * (tura na nią nie czeka). Tury są obsługiwane po kolei.
+ * Jedna tura rozmowy (kolejność jak w HostService.chat, spec sekcje 9 i 14): rozmowa (epizod), odpowiedź na pytanie
+ * z "zapomnij wszystko", polecenia pamięci, polecenia przypomnień, reakcje, LLM z narzędziami, nauka z wypowiedzi
+ * w tle (tura na nią nie czeka). Zaległe przypomnienia idą na początek odpowiedzi. Tury są obsługiwane po kolei.
  */
 class Chat(
     private val config: CoreConfig,
@@ -41,21 +49,33 @@ class Chat(
     private val assistant: Assistant?,
     private val scope: CoroutineScope,
     private val zone: ZoneId = ZoneId.systemDefault(),
+    journal: JournalStore = InMemoryJournalStore(),
+    scheduler: ReminderScheduler? = null,
+    status: StatusContext = StatusContext(),
 ) : Conversation {
     private val memory = MemoryKeeper(config.memory, config.llm, clock, store)
+    private val awareness = AwarenessKeeper(config, clock, zone, journal, store, memory, scheduler, status)
     private val lock = Mutex()
     private val background = mutableListOf<Job>()
+
+    init {
+        memory.onLearned = awareness::onLearned
+        memory.onCleared = awareness::onCleared
+    }
 
     override suspend fun say(text: String): ChatReply {
         val utterance = pyStrip(text)
         require(utterance.isNotEmpty()) { "pusta wypowiedź" }
         lock.withLock {
+            awareness.noteTurn()
             memory.maybePrune() // przy pierwszej turze i co memory.pruneEveryS
-            (memory.answer(utterance) ?: memory.command(utterance))?.let { return ChatReply(it, false, null, Usage(0, 0)) }
+            val local = memory.answer(utterance) ?: memory.command(utterance, withFeedback = false)
+                ?: awareness.command(utterance) ?: memory.feedback(utterance)
+            if (local != null) return ChatReply(withLate(local), false, null, Usage(0, 0))
         }
         val engine = assistant ?: throw ChatDisabled()
         val reply = lock.withLock {
-            val tools = if (memory.enabled) memory.tools() else null
+            val tools = awareness.tools(if (memory.enabled) memory.tools() else null)
             val answer = try {
                 engine.ask(utterance, LocalDateTime.ofInstant(clock.now(), zone), tools)
             } catch (e: LlmRefusal) {
@@ -68,8 +88,8 @@ class Chat(
                 throw ChatError(ChatErrorKind.FAILED, e.message.orEmpty())
             }
             // Pochwała lub krytyka dotyczy pojęć przypomnianych do tej odpowiedzi (spec, sekcja 9).
-            memory.noteRecalled(tools?.recalled.orEmpty())
-            ChatReply(answer.text, answer.truncated, answer.model, answer.usage)
+            memory.noteRecalled(tools.recalled)
+            ChatReply(withLate(answer.text), answer.truncated, answer.model, answer.usage)
         }
         if (memory.learnable(utterance)) {
             val job = scope.launch { learnFrom(engine.engine, utterance) }
@@ -83,6 +103,18 @@ class Chat(
 
     /** Stan pamięci dla ekranu "Pamięć IRIS" i eksportu. */
     override suspend fun memory(): MemoryView = lock.withLock { memory.view() }
+
+    override suspend fun reminders(): List<Reminder> = lock.withLock { awareness.pending() }
+
+    override suspend fun cancelReminder(id: Long): Boolean = lock.withLock { awareness.cancel(id) }
+
+    override suspend fun episodes(limit: Int): List<Episode> = lock.withLock { awareness.episodes(limit) }
+
+    /** Zaległe przypomnienia na początku odpowiedzi (spec, sekcja 8). */
+    private fun withLate(text: String): String {
+        val late = awareness.latePrefix()
+        return if (late.isEmpty()) text else "$late $text"
+    }
 
     /** Czeka na naukę z rozmowy liczoną w tle (testy, zamykanie aplikacji). */
     suspend fun idle() {

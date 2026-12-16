@@ -35,7 +35,8 @@ class Assistant(val engine: LlmEngine, private val cfg: LlmConfig) {
         return lock.withLock {
             val specs = if (tools == null || !cfg.tools || !toolsOk || cfg.maxToolRounds == 0) emptyList() else tools.specs(remote)
             val memory = if (tools == null || specs.any { it.name == RECALL_TOOL.name }) emptyList() else tools.context(utterance, remote)
-            var messages = history + Message(Role.USER, renderUserTurn(utterance, now, memory))
+            val notes = tools?.notes(specs.map { it.name }, remote).orEmpty()
+            var messages = history + Message(Role.USER, renderUserTurn(utterance, now, memory, notes))
             var rounds = 0
             var reply: LlmReply
             while (true) {

@@ -63,7 +63,18 @@ class ConversationHost(
     private val zone: ZoneId = ZoneId.systemDefault(),
     initial: Settings = Settings(),
     private val local: LocalGenerator? = null,
+    private val journal: JournalStore = InMemoryJournalStore(),
+    private val scheduler: ReminderScheduler? = null,
+    private val app: () -> AppInfo = { AppInfo() },
 ) : Conversation {
+    // Uruchomienie aplikacji: proces tworzy jedną rozmowę na cały czas działania (raport stanu, spec, sekcja 14).
+    private val startedMono = clock.monotonic()
+    private val starts = try {
+        journal.noteStart()
+    } catch (_: Exception) {
+        0
+    }
+
     @Volatile
     private var chat: Chat = build(initial)
 
@@ -79,7 +90,12 @@ class ConversationHost(
             else -> null
         }
         val assistant = engine?.let { Assistant(it, config.llm) }
-        return Chat(config, clock, store, assistant, scope, zone)
+        val llm = when {
+            engine == null -> "brak (polecenia pamięci i przypomnień działają bez modelu)"
+            settings.engine == EngineKind.LOCAL -> "model na telefonie ${settings.localModel.trim()}, lokalny"
+            else -> "Claude, model ${config.llm.model}, zdalny"
+        }
+        return Chat(config, clock, store, assistant, scope, zone, journal, scheduler, StatusContext(startedMono, starts, llm, app))
     }
 
     override suspend fun say(text: String): ChatReply = chat.say(text)
@@ -87,4 +103,10 @@ class ConversationHost(
     override suspend fun memory(): MemoryView = chat.memory()
 
     override suspend fun forget(key: String): Boolean = chat.forget(key)
+
+    override suspend fun reminders(): List<Reminder> = chat.reminders()
+
+    override suspend fun cancelReminder(id: Long): Boolean = chat.cancelReminder(id)
+
+    override suspend fun episodes(limit: Int): List<Episode> = chat.episodes(limit)
 }

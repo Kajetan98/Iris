@@ -458,7 +458,7 @@ Silnik Ollama (`brain.llm.engine = "ollama"`): narzędzia to pole `tools` w `POS
 
 `android/` to osobny program, który rozmawia z użytkownikiem bez hosta: nie używa `/ws`, REST ani protokołu z sekcji 2-6. Dzieli z hostem reguły pamięci (sekcja 9) i politykę kontekstu LLM (sekcja 12). To wyjątek od zasady, że pełny model `self` istnieje tylko na hoście: aplikacja ma wyłącznie pamięć (graf pojęć), bez `body`, potrzeb (drives), urządzeń i zdarzeń. Prompt i kontekst nie opisują stanu urządzeń.
 
-Zakres: rozmowa głosowa i tekstowa, polecenia pamięci, nauka pojęć z rozmów, zanik, reakcje, narzędzia pamięci przy silniku Claude, lista pojęć z usuwaniem. Poza zakresem: HERMES, przełączanie urządzeń, inicjatywa, tryb ciszy, zapis zdarzeń.
+Zakres: rozmowa głosowa i tekstowa, polecenia pamięci, nauka pojęć z rozmów, zanik, reakcje, narzędzia pamięci przy silniku Claude, lista pojęć z usuwaniem, rozmowy (epizody), przypomnienia i raport stanu aplikacji (sekcja "Wiedza o sobie" niżej, ADR-0003). Poza zakresem: HERMES, przełączanie urządzeń, komunikaty o stanie urządzeń (baterię telefonu pokazuje system), tryb ciszy, zapis zdarzeń.
 
 Silniki:
 
@@ -482,7 +482,7 @@ Silnik lokalny. Zamiast Claude API aplikacja może uruchamiać model językowy n
 
 Dane opuszczające telefon:
 
-- Do Anthropic (tylko przy silniku Claude): wypowiedź, ostatnie `history_turns` (10) par rozmowy, blok kontekstu (czas lokalny i pojęcia według ustawień niżej), definicje i wyniki narzędzi pamięci oraz, przy włączonym uczeniu, osobne zapytanie o pojęcia z samą wypowiedzią.
+- Do Anthropic (tylko przy silniku Claude): wypowiedź, ostatnie `history_turns` (10) par rozmowy, blok kontekstu (czas lokalny, bieżąca i poprzednia rozmowa, pojęcia według ustawień niżej), definicje i wyniki narzędzi (pamięć, raport stanu, rozmowy, przypomnienia z treścią podaną modelowi przez użytkownika) oraz, przy włączonym uczeniu, osobne zapytanie o pojęcia z samą wypowiedzią.
 - Do usługi mowy systemu: nagranie, gdy rozpoznawanie nie działa offline.
 - Do GitHuba: sprawdzenie i pobranie aktualizacji (sekcja "Aktualizacje" wyżej).
 - Do `alphacephei.com`: jednorazowe pobranie modelu hasła wybudzającego, na żądanie (sekcja "Hasło wybudzające" wyżej).
@@ -503,9 +503,19 @@ Interfejs. Jedna aktywność z trzema ekranami: rozmowa, ustawienia i pamięć (
 - Fala: poziom przy słuchaniu to poziom mikrofonu z `SpeechRecognizer`. `TextToSpeech` nie udostępnia dźwięku, więc przy mówieniu fala porusza się według stałego wzoru (przybliżenie, nie odczyt dźwięku). Kształt i stany jak w kliencie przeglądarkowym (sekcja 1).
 - Komunikaty błędów: brak rozpoznania "Nic nie rozpoznano. Mów bliżej mikrofonu."; brak zgody na mikrofon, brak usługi rozpoznawania i błędy modelu (niedostępny, konfiguracja, odmowa, inny; sekcja 12) z opisem, co zrobić. Napisy rozmowy zostają tylko w pamięci procesu aplikacji.
 - Ustawienia: silnik (Claude API albo model na telefonie); dla Claude klucz API, identyfikator workspace (opcjonalny), model; dla modelu na telefonie wybór i usunięcie pliku modelu; przełączniki pamięci (wyżej), hasło wybudzające (przełącznik, słuchanie w tle, pobranie i usunięcie modelu), "Preferuj rozpoznawanie offline". Pamięć: lista pojęć od najsilniejszych (etykieta, siła bieżąca w procentach, liczba użyć, główna domena) z usuwaniem pojedynczym i liczbą zapomnianych.
-- Mikrofon wymaga zgody `RECORD_AUDIO` prośbą w czasie działania. Aplikacja ma tylko uprawnienie `INTERNET` i `RECORD_AUDIO`.
+- Mikrofon wymaga zgody `RECORD_AUDIO` prośbą w czasie działania, powiadomienia (przypomnienia, słuchanie w tle) zgody `POST_NOTIFICATIONS`.
 
-Prompt systemowy ma ten sam sens co w sekcji 12: IRIS jest programem, nie twierdzi, że coś czuje lub jest świadomy, opisuje pamięć tak, jak działa (pojęcia z rozmów, zanik, polecenia), nie zmyśla i odpowiada krótko do czytania na głos. Mówi, że działa na telefonie użytkownika, i nie wspomina o ciele, baterii ani łączu. Blok kontekstu zawiera czas lokalny i, bez narzędzi pamięci, przypomniane pojęcia (sekcja 12), bez linii o stanie.
+Wiedza o sobie (ADR-0003). Te same reguły co na hoście, z różnicami wynikającymi z braku hosta:
+
+- Rozmowy (epizody): jak w sekcji 9 ("Rozmowy"), w tej samej bazie (`episodes`, `episode_concepts`). Wypowiedź to każda tura rozmowy, także polecenie obsłużone bez modelu. "Zapomnij wszystko" usuwa też rozmowy.
+- Przypomnienia: polecenia i reguła czasu jak w sekcji 9 ("Przypomnienia"), tabela `reminders`. Narzędzie `iris_remind` przy silniku Claude. Aplikacja ustawia alarm systemu (`AlarmManager`) na `due_at`: dokładny (`setExactAndAllowWhileIdle`), gdy system na to pozwala (`SCHEDULE_EXACT_ALARM`, od Androida 14 trzeba je włączyć w ustawieniach systemu: "Alarmy i przypomnienia"), inaczej przybliżony (`setAndAllowWhileIdle`, w trybie uśpienia może się spóźnić o kilka minut). Po ponownym uruchomieniu telefonu (`RECEIVE_BOOT_COMPLETED`), po aktualizacji aplikacji i przy jej starcie alarmy są ustawiane od nowa z bazy.
+- Dostarczenie: przy aplikacji na ekranie IRIS mówi `Przypomnienie: <tekst>.` (jak odpowiedź, z napisem na ekranie rozmowy); w tle aplikacja pokazuje powiadomienie z tym tekstem (kanał "Przypomnienia", zgoda `POST_NOTIFICATIONS`, o którą aplikacja prosi przy pierwszym przypomnieniu). Dostarczone przypomnienie znika z bazy razem z tekstem. Bez zgody na powiadomienia przypomnienie w tle czeka i trafia na początek następnej odpowiedzi (`Zaległe przypomnienie z ...`, sekcja 8); po `reminder_keep_days` (7) jest usuwane.
+- Raport stanu (narzędzie `iris_status`, przy silniku lokalnym skrót w bloku kontekstu): wersja aplikacji, czas od uruchomienia procesu aplikacji i numer uruchomienia (licznik `starts` w `memory_meta`), model językowy (Claude z nazwą modelu i "zdalny", model na telefonie z nazwą pliku i "lokalny" albo brak), głos (`dostępny` albo `niedostępny`), pamięć, rozmowy i przypomnienia jak na hoście, powiadomienia (`włączone` albo `wyłączone`). Skrót: `IRIS: działa 2 h 5 min, uruchomienie nr 14, pamięta 132 pojęcia i 37 rozmów, przypomnienia: 2`.
+- Blok kontekstu: czas, bieżąca rozmowa, poprzednia rozmowa w pierwszej turze nowej rozmowy (pojęcia według "Używaj pamięci w rozmowie"), skrót stanu, gdy model nie dostaje `iris_status`, i przypomniane pojęcia jak dotąd.
+- Ekran "Pamięć IRIS" ma też listy "Przypomnienia" (termin, treść, "Usuń") i "Rozmowy" (ostatnie 10, opis z sekcji 9). Gdy system nie pozwala na dokładne alarmy, lista przypomnień pokazuje, że mogą się spóźnić, z przyciskiem do ustawienia systemu.
+- Zgodność z hostem: reguła czasu, polecenia przypomnień, opisy dni, rozmów i przypomnień są w `memory_vectors.json` (część `awareness`).
+
+Prompt systemowy ma ten sam sens co w sekcji 12: IRIS jest programem, nie twierdzi, że coś czuje lub jest świadomy, opisuje pamięć tak, jak działa (pojęcia z rozmów, zanik, polecenia), nie zmyśla i odpowiada krótko do czytania na głos. Mówi, że działa na telefonie użytkownika, i nie wspomina o ciele, baterii ani łączu. Opisuje wiedzę o sobie (raport stanu, rozmowy, przypomnienia) jak prompt hosta. Blok kontekstu: sekcja "Wiedza o sobie" wyżej, bez linii o stanie urządzeń.
 
 Hasło wybudzające. Zamiast dotykać przycisku, użytkownik mówi "Hej Iris" albo "Irysku", a aplikacja zaczyna słuchać wypowiedzi tak, jak po dotknięciu "Mów":
 

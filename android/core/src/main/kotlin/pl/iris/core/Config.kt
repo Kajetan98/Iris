@@ -61,6 +61,9 @@ data class MemoryConfig(
     /** Pochwała i krytyka ostatniej odpowiedzi zmieniają siłę przypomnianych pojęć. */
     val feedback: Boolean = true,
     val feedbackDown: Double = 0.2,
+    /** Przerwa, po której wypowiedź zaczyna nową rozmowę (spec, sekcja 9, "Rozmowy"). */
+    val episodeGapS: Double = 1800.0,
+    val maxEpisodes: Int = 200,
     val sensitiveWords: List<String> = SENSITIVE_STEMS,
     val domainWords: Map<String, List<String>> = DOMAIN_WORDS,
     val stopWords: List<String> = MEMORY_STOP_WORDS,
@@ -88,8 +91,15 @@ data class LlmConfig(
 
 const val DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 
+/** Przypomnienia (spec, sekcje 8 i 9); wartości jak `initiative` na hoście. */
+data class ReminderConfig(
+    val maxReminders: Int = 50,
+    val keepDays: Double = 7.0,
+)
+
 /** Całość ustawień rdzenia aplikacji. */
 data class CoreConfig(
     val memory: MemoryConfig = MemoryConfig(),
     val llm: LlmConfig = LlmConfig(),
+    val reminders: ReminderConfig = ReminderConfig(),
 )
