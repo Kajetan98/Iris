@@ -17,7 +17,9 @@ from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, Protocol
 
 from host.core.clock import Clock
+from host.api.awareness import Awareness
 from host.api.memory import Memory
+from host.core import awareness as aw
 from host.core.commands import parse_switch, resolve_device
 from host.core.config import Config
 from host.core.core import HostCore
@@ -53,6 +55,7 @@ BAD_DEVICE_CLOSE_CODE = 4002
 # Urządzenie, z którego przyszła wypowiedź bieżącej tury głosowej, i jej utt_id (napisy).
 _turn_device: contextvars.ContextVar[str | None] = contextvars.ContextVar("turn_device", default=None)
 _turn_utt: contextvars.ContextVar[int | str | None] = contextvars.ContextVar("turn_utt", default=None)
+ANNOUNCED_DRIVES = ("battery_low", "battery_critical", "temp_high")  # komunikaty o stanie (spec, sekcja 8)
 DISPLAY_TEXT_BYTES = 3500  # tekst napisu mieści się w ramce 4096 B razem z kopertą
 UNAWAITED_ACKS = 64  # tyle ostatnich akcji bez czekania rozpoznaje się po ack
 
@@ -135,6 +138,9 @@ class HostService:
         self.memory = Memory(
             config, clock, store, self._persist, self._store, self.refresh_known_concepts, self._spawn
         )
+        self.awareness = Awareness(self)
+        self.memory.on_learned = self.awareness.on_learned
+        self._initiative_seq = 0
 
     # --- cykl życia ---
 
@@ -146,6 +152,7 @@ class HostService:
         self._persist(self.core.start())
         self._snapshot()
         self.memory.maybe_prune()  # przy starcie, potem co memory.prune_every_s (spec, sekcja 9)
+        self.awareness.start()
         self._init_voice()
 
     def stop(self) -> None:
@@ -173,6 +180,8 @@ class HostService:
         if now - self._last_snapshot >= self.config.api.snapshot_every_s:
             self._snapshot()
         self.memory.maybe_prune()
+        if self.awareness.due_now():
+            self._spawn(self.awareness.deliver_due(self._say_initiative))  # przypomnienia (spec, sekcja 8)
 
     # --- połączenia z urządzeniami ---
 
@@ -578,16 +587,31 @@ class HostService:
         text = text.strip()
         if not text:
             raise ValueError("pusta wypowiedź")
-        # Przed LLM i bez niego: odpowiedź na pytanie IRIS, przełączenie, pamięć (spec, sekcje 1 i 9).
+        self.awareness.note_turn()  # rozmowa (epizod, spec, sekcja 9)
+        # Przed LLM i bez niego: odpowiedź na pytanie IRIS, przełączenie, pamięć, tryb ciszy, przypomnienia,
+        # reakcje (spec, sekcje 1, 8 i 9). Zaległe przypomnienia idą na początek odpowiedzi (sekcja 8).
         reply = await self._local_command(self.memory.answer, text)
+        if reply is None:
+            reply = await self._switch_command(text)
+        if reply is None:
+            reply = await self._local_command(self._host_command, text)
         if reply is not None:
-            return reply
-        command = await self._switch_command(text)
-        if command is not None:
-            return command
-        reply = await self._local_command(self.memory.command, text)
-        if reply is not None:
-            return reply
+            return self._with_late_reminders(reply)
+        return self._with_late_reminders(await self._llm_turn(text))
+
+    def _host_command(self, text: str) -> str | None:
+        return (self.memory.command(text, feedback=False) or self.awareness.command(text)
+                or self.memory.feedback(text))
+
+    def turn_tools(self) -> Any:
+        """Narzędzia tury dla Assistant: pamięć (gdy włączona), stan, rozmowy, przypomnienia (spec, sekcja 12)."""
+        return self.awareness.tools(self.memory.tools() if self.memory.enabled else None)
+
+    def _with_late_reminders(self, reply: dict[str, Any]) -> dict[str, Any]:
+        late = self.awareness.late_prefix()
+        return reply if not late else {**reply, "text": f"{late} {reply['text']}"}
+
+    async def _llm_turn(self, text: str) -> dict[str, Any]:
         assistant = self.assistant
         if assistant is None:
             raise ChatDisabled()
@@ -597,7 +621,7 @@ class HostService:
         async with self._chat_lock:
             self._persist(core.note_interaction())
             state = core.prompt_slice()
-            tools = self.memory.tools() if self.memory.enabled else None
+            tools = self.turn_tools()
             started = time.monotonic()
             try:
                 answer = await assistant.ask(text, state=state, now=self.clock.wall(), tools=tools)
@@ -612,7 +636,7 @@ class HostService:
                 raise
             reply_text = answer.text
             # Pochwała lub krytyka dotyczy pojęć przypomnianych do tej odpowiedzi (spec, sekcja 9).
-            self.memory.note_recalled(tools.recalled if tools is not None else [])
+            self.memory.note_recalled(tools.recalled)
         self.memory.submit(assistant.engine, text)  # nauka w tle, tura nie czeka
         log.info(
             "chat: model=%s tokens=%s/%s truncated=%s tool_rounds=%d %.0f ms",
@@ -705,8 +729,69 @@ class HostService:
             changed |= ev.type in ("drive.enter", "drive.exit", "device.switch")
             if ev.type == "device.switch":
                 self._on_switch(ev.data["from"], ev.data["to"])
+            if ev.type == "drive.enter" and ev.data.get("drive") in ANNOUNCED_DRIVES:
+                self._spawn(self._announce(ev.data["drive"], ev.device))
         if changed:
             self._snapshot()
+
+    def _event(self, type_: str, **data: Any) -> HostEvent:
+        return HostEvent(type=type_, at=self.clock.wall(), data=data)
+
+    # --- inicjatywa (spec, sekcja 8; ADR-0003) ---
+
+    async def _announce(self, drive: str, device: str | None) -> None:
+        """Komunikat o stanie aktywnego urządzenia po zgodzie bramki inicjatywy."""
+        core = self._require_core()
+        if not self.config.initiative.announce or device is None or device != core.active_device:
+            return
+        if self._initiative_channel(device) is None:
+            return  # nie ma komu powiedzieć: komunikat przepada, bramka nie traci zgody
+        state = core.device_state(device) or {}
+        spoken = (self.config.devices.aliases.get(device) or [device.replace("-", " ")])[0]
+        text = aw.initiative_text(drive, spoken, batt_pct=state.get("batt_pct"), temp_c=state.get("temp_c"))
+        if text is None or not core.initiative.acquire():
+            return
+        channel = await self._say_initiative(text)
+        if channel is not None:
+            self._persist([self._event("initiative.say", reason=drive, channel=channel)])
+
+    def _initiative_channel(self, device: str | None) -> str | None:
+        if device is None or device not in self._conns:
+            return None
+        caps = self._require_core().device_caps(device)
+        has = ("speaker",) if caps is None else caps.has  # brak device.caps: możliwości HERMES
+        if self.voice is not None and "speaker" in has:
+            return "voice"
+        if "display" in has:
+            return "display"
+        return None
+
+    async def _say_initiative(self, text: str) -> str | None:
+        """Mówi tekst inicjatywy na aktywnym urządzeniu (napis przed mową). Zwraca kanał albo None."""
+        device = self._require_core().active_device
+        channel = self._initiative_channel(device)
+        if channel is None:
+            return None
+        self._initiative_seq += 1
+        context = contextvars.copy_context()
+        context.run(_turn_device.set, device)
+        context.run(_turn_utt.set, f"i{self._initiative_seq}")
+
+        async def speak() -> None:
+            if channel == "voice":
+                assert self.voice is not None
+                await self.voice.say(text)  # napis `reply` wysyła sam potok głosu
+            else:
+                await self._display("reply", text)
+
+        try:
+            await asyncio.get_running_loop().create_task(speak(), context=context)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - inicjatywa nie może zatrzymać hosta
+            log.warning("inicjatywa nie została dostarczona (%s)", type(e).__name__)
+            return None
+        return channel
 
     def _on_switch(self, previous: str | None, device: str) -> None:
         try:

@@ -81,6 +81,11 @@ def test_failed_chat_still_counts_as_interaction():
 # --- cofanie wycinka ---
 
 
+def stable(context):
+    """Blok kontekstu bez numeru wypowiedzi w rozmowie, który liczy także nieudane tury (spec, sekcja 9)."""
+    return "\n".join(line for line in context.splitlines() if not line.startswith("Rozmowa:"))
+
+
 def test_failed_chat_rolls_the_slice_back():
     service, engine, _, _ = make([LLMUnavailable("brak połączenia"), "Już działa."])
     service.core.handle_event(heartbeat(71))
@@ -90,7 +95,12 @@ def test_failed_chat_rolls_the_slice_back():
     run(service.chat("Jak bateria?"))
     first, second = user_turn(engine, 0), user_turn(engine, 1)
     assert "bateria: brak danych → 71%" in first
-    assert first == second  # te same zmiany stanu w obu próbach
+    # Te same zmiany stanu w obu próbach; numer wypowiedzi w rozmowie liczy też nieudaną turę (spec, sekcja 9).
+    def without_turn(text):
+        return "\n".join(line for line in text.splitlines() if not line.startswith("Rozmowa:"))
+
+    assert without_turn(first) == without_turn(second)
+    assert "wypowiedź nr 1" in first and "wypowiedź nr 2" in second
 
 
 def test_successful_chat_does_not_repeat_changes():
@@ -121,7 +131,7 @@ def test_cancelled_chat_rolls_the_slice_back():
             await task
         engine.complete = original
         await service.chat("jeszcze raz")
-        assert user_turn(engine, 0).split("[WYPOWIEDŹ")[0] == user_turn(engine, 1).split("[WYPOWIEDŹ")[0]
+        assert stable(user_turn(engine, 0).split("[WYPOWIEDŹ")[0]) == stable(user_turn(engine, 1).split("[WYPOWIEDŹ")[0])
 
     run(scenario())
 
@@ -149,7 +159,7 @@ def test_unexpected_exception_propagates_after_rollback():
     with pytest.raises(RuntimeError):
         run(service.chat("q"))
     run(service.chat("q"))
-    assert user_turn(engine, 0) == user_turn(engine, 1)
+    assert stable(user_turn(engine, 0)) == stable(user_turn(engine, 1))
 
 
 # --- wyłączony LLM i walidacja ---

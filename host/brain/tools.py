@@ -46,6 +46,50 @@ REMEMBER = ToolSpec(
 )
 
 
+STATUS = ToolSpec(
+    name="iris_status",
+    description=(
+        "Sprawdź własny stan: jak długo działasz i które to uruchomienie, tryb pracy, połączone urządzenia "
+        "z baterią i łączem, czy działa głos, jaki model językowy odpowiada, ile pojęć i rozmów pamiętasz, "
+        "przypomnienia i tryb ciszy. Użyj, gdy użytkownik pyta o ciebie, twój stan albo urządzenia. "
+        "Opisuj tylko to, co zwróci narzędzie."
+    ),
+    parameters={"type": "object", "properties": {}, "additionalProperties": False},
+)
+
+HISTORY = ToolSpec(
+    name="iris_history",
+    description=(
+        "Sprawdź, kiedy rozmawialiście i jakie pojęcia wtedy padły (bez treści wypowiedzi). Bez argumentu: "
+        "ostatnie rozmowy. Z argumentem query: rozmowy, w których padło to pojęcie. Użyj, gdy użytkownik pyta "
+        "o wcześniejsze rozmowy, np. 'o czym ostatnio rozmawialiśmy' albo 'kiedy mówiłem o basenie'."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {"query": {"type": "string", "description": "Opcjonalnie: temat, np. 'basen'."}},
+        "additionalProperties": False,
+    },
+)
+
+REMIND = ToolSpec(
+    name="iris_remind",
+    description=(
+        "Ustaw przypomnienie, gdy użytkownik prosi, żeby mu o czymś przypomnieć. Host powie je w podanym "
+        "czasie na aktywnym urządzeniu. Czas podaj po polsku tak, jak padł, np. 'za 10 minut', 'o 18:30', "
+        "'jutro o 9'."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "O czym przypomnieć, krótko, np. 'wyjąć pranie'."},
+            "when": {"type": "string", "description": "Kiedy, np. 'za 10 minut' albo 'jutro o 9'."},
+        },
+        "required": ["text", "when"],
+        "additionalProperties": False,
+    },
+)
+
+
 class ToolBox(Protocol):
     """Narzędzia jednej tury rozmowy. Tworzy je warstwa api dla każdej wypowiedzi."""
 
@@ -60,4 +104,9 @@ class ToolBox(Protocol):
     async def context(self, text: str, *, remote: bool) -> Sequence[str]:
         """Pojęcia do bloku kontekstu, gdy model nie dostaje `iris_recall` (puste, gdy pamięć nie może
         trafić do tego silnika)."""
+        ...
+
+    def notes(self, *, offered: Sequence[str], remote: bool) -> Sequence[str]:
+        """Wiersze o rozmowie i stanie IRIS do bloku kontekstu (spec, sekcja 12). `offered` to nazwy
+        narzędzi, które model dostał w tej turze."""
         ...

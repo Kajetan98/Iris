@@ -122,7 +122,7 @@ _V6 = [
     )""",
     "CREATE INDEX episode_concepts_key ON episode_concepts(key)",
     """CREATE TABLE reminders (
-        id         INTEGER PRIMARY KEY,
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,  -- numer nie wraca po usunięciu (DELETE /reminders/{id})
         created_at TEXT NOT NULL,
         due_at     TEXT NOT NULL,
         text       TEXT NOT NULL CHECK (length(text) BETWEEN 1 AND 200),

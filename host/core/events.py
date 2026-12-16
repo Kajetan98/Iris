@@ -20,6 +20,11 @@ HostEventType = Literal[
     "memory.learn",
     "memory.forget",
     "memory.recall",
+    "reminder.set",
+    "reminder.cancel",
+    "reminder.missed",
+    "initiative.say",
+    "initiative.quiet",
 ]
 
 

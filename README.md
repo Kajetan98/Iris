@@ -48,6 +48,15 @@ Model językowy się nie zmienia. IRIS zapamiętuje pojęcia z rozmów w grafie,
 
 Progi i ustawienia: sekcja `[memory]` w `iris.toml` (lista w `host/core/config.py`), np. `infer = "never"` wyłącza model przy wyciąganiu pojęć, `enabled = false` całą naukę. Baza z wersji z faktami przenosi je do grafu przy pierwszym uruchomieniu; stara tabela zostaje jako `facts_v3`, dopóki nie powiesz "zapomnij wszystko".
 
+## Co IRIS wie o sobie i kiedy odzywa się sama
+
+IRIS jest programem: nie twierdzi, że coś czuje, ale ma dostęp do danych o sobie (spec, sekcje 8, 9 i 12; `docs/adr/0003-swiadomosc-stanu-i-inicjatywa.md`).
+
+- Stan: zapytana o siebie, sprawdza narzędziem `iris_status`, jak długo działa, które to uruchomienie, jakie urządzenia są połączone, czy działa głos, ile pamięta pojęć i rozmów, jakie ma przypomnienia.
+- Rozmowy: host zapisuje, kiedy rozmowa się odbyła, ile miała wypowiedzi i jakie pojęcia w niej padły, bez treści wypowiedzi. IRIS może więc powiedzieć "wczoraj rozmawialiśmy o basenie" i nawiązać do poprzedniej rozmowy. "Zapomnij wszystko" usuwa też rozmowy. Podgląd: `GET /episodes`.
+- Przypomnienia: "przypomnij mi za 10 minut, że wyjąć pranie", "przypomnij mi jutro o 9 o fryzjerze", "jakie mam przypomnienia", "usuń przypomnienia" (działa bez LLM). Z modelem także inne sformułowania ("daj mi znać za pół godziny..."). W ustalonym czasie IRIS mówi przypomnienie na aktywnym urządzeniu; bez połączonego urządzenia doda je na początek następnej odpowiedzi. Podgląd i usuwanie: `GET /reminders`, `DELETE /reminders/{id}`.
+- Sama mówi też o niskiej baterii i wysokiej temperaturze aktywnego urządzenia, najwyżej 2 razy na godzinę. "Włącz tryb ciszy" wstrzymuje te komunikaty (przypomnienia działają dalej), "wyłącz tryb ciszy" je przywraca. Ustawienia: `[initiative]` w `iris.toml` (`announce`, `max_per_hour`, `max_reminders`, `reminder_keep_days`).
+
 ## Telefon: instalacja jako aplikacja
 
 Aplikacja ma stały adres, niezależny od hosta: **https://iris-asystent.vercel.app/app/** (te same pliki co w `host/api/static`, wdrażane z tego repozytorium przez `vercel.json`). Host działa osobno, na Twoim komputerze lub Raspberry Pi, a aplikacja łączy się z nim pod adresem wpisanym w ustawieniach ("Adres hosta"). Dzięki temu instalujesz ją raz, a zmiana adresu tunelu (np. Cloudflare) wymaga tylko poprawienia adresu hosta w ustawieniach.

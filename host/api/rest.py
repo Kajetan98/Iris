@@ -261,6 +261,33 @@ async def delete_memory(confirm: bool = Query(False), service: HostService = Dep
     return Response(status_code=204)
 
 
+# --- przypomnienia i rozmowy (spec, sekcje 9 i 10) ---
+
+
+@router.get("/reminders")
+async def get_reminders(service: HostService = Depends(get_service)) -> dict[str, Any]:
+    return {"reminders": [{"id": r.id, "due_at": r.due_at, "text": r.text, "by": r.by}
+                          for r in service.awareness.pending()]}
+
+
+@router.delete("/reminders/{reminder_id}", status_code=204)
+async def delete_reminder(reminder_id: int, service: HostService = Depends(get_service)) -> Response:
+    if not service.awareness.cancel(reminder_id):
+        raise HTTPException(404, "nie ma takiego przypomnienia")
+    return Response(status_code=204)
+
+
+@router.delete("/reminders", status_code=204)
+async def delete_reminders(service: HostService = Depends(get_service)) -> Response:
+    service.awareness.cancel_all()
+    return Response(status_code=204)
+
+
+@router.get("/episodes")
+async def get_episodes(limit: int = Query(20, ge=1, le=200), service: HostService = Depends(get_service)) -> dict[str, Any]:
+    return {"episodes": service.awareness.episodes_json(limit)}
+
+
 # --- WebSocket ---
 
 

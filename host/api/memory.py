@@ -52,6 +52,7 @@ class Memory:
         self._listeners: list[Callable[[], None]] = []
         self._queue: asyncio.Queue[tuple["LLMEngine", str]] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None  # pętla, w której działa kolejka nauki
+        self.on_learned: Callable[[list[str]], None] | None = None  # klucze pojęć nauczonych w rozmowie
 
     @property
     def enabled(self) -> bool:
@@ -91,6 +92,8 @@ class Memory:
         if source is not None:
             data["source"] = source
         self._event("memory.learn", **data)
+        if how in ("told", "conversation", "tool") and self.on_learned is not None:
+            self.on_learned([c.key for c in plan.concepts])  # pojęcia bieżącej rozmowy (spec, sekcja 9)
         self._changed()
         return plan
 
@@ -185,13 +188,14 @@ class Memory:
         self.clear()
         return m.FORGET_ALL_DONE
 
-    def command(self, text: str) -> str | None:
-        """Polecenie pamięci albo reakcja na ostatnią odpowiedź; None, gdy wypowiedź trafia do LLM."""
+    def command(self, text: str, *, feedback: bool = True) -> str | None:
+        """Polecenie pamięci albo (przy `feedback`) reakcja na ostatnią odpowiedź; None, gdy wypowiedź
+        trafia dalej. Host sprawdza reakcje osobno, po poleceniach przypomnień (spec, sekcja 9)."""
         if not self.enabled:
             return None
         cmd = m.parse_command(text)
         if cmd is None:
-            return self.feedback(text)
+            return self.feedback(text) if feedback else None
         log.info("polecenie pamięci: %s", cmd.kind)
         if cmd.kind == "remember":
             plan = self.teach(cmd.text)

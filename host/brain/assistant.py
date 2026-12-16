@@ -77,7 +77,8 @@ class Assistant:
         async with self._lock:
             specs = self._specs(tools, remote)
             memory = await self._context(tools, text, specs, remote)
-            messages = [*self._history, Message("user", render_user_turn(text, state, now, memory))]
+            notes = self._notes(tools, specs, remote)
+            messages = [*self._history, Message("user", render_user_turn(text, state, now, memory, notes))]
             rounds = 0
             while True:
                 offer = specs if rounds < self.cfg.max_tool_rounds else []
@@ -90,7 +91,8 @@ class Assistant:
                     self._tools_ok = False
                     specs = []
                     memory = await self._context(tools, text, specs, remote)
-                    messages = [*self._history, Message("user", render_user_turn(text, state, now, memory))]
+                    notes = self._notes(tools, specs, remote)
+                    messages = [*self._history, Message("user", render_user_turn(text, state, now, memory, notes))]
                     continue
                 if reply.finish == "tool_use" and reply.tool_calls and offer and tools is not None:
                     results = [await _run(tools, c, offer) for c in reply.tool_calls]
@@ -123,6 +125,11 @@ class Assistant:
         if tools is None or any(s.name == RECALL.name for s in specs):
             return ()
         return await tools.context(text, remote=remote)
+
+    @staticmethod
+    def _notes(tools: ToolBox | None, specs: Sequence[ToolSpec], remote: bool) -> Sequence[str]:
+        notes = getattr(tools, "notes", None)  # skrzynka bez notatek (np. starsze testy) nic nie dokleja
+        return () if notes is None else notes(offered=[s.name for s in specs], remote=remote)
 
     async def _complete(self, messages: list[Message], tools: Sequence[ToolSpec], *, final: bool = False) -> LLMReply:
         if tools:

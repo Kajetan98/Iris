@@ -133,14 +133,15 @@ async def run_scenario(scenario: Scenario, engine: LLMEngine, *, tools: bool) ->
         for turn in scenario.turns:
             result = TurnResult(turn)
             results.append(result)
-            # Kolejność jak w HostService.chat: najpierw polecenia pamięci, bez modelu.
-            result.host_reply = service.memory.answer(turn.text) or service.memory.command(turn.text)
+            # Kolejność jak w HostService.chat: rozmowa (epizod), potem polecenia hosta, bez modelu.
+            service.awareness.note_turn()
+            result.host_reply = service.memory.answer(turn.text) or service._host_command(turn.text)
             if result.host_reply is not None:
                 continue
             if isinstance(engine, GoldEngine):
                 engine.load(turn, tools=tools)
             before = len(recorder.calls)
-            turn_tools = service.memory.tools()
+            turn_tools = service.turn_tools()
             try:
                 answer = await assistant.ask(turn.text, state=state, now=clock.wall(), tools=turn_tools)
                 result.answer = answer.text

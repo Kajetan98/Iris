@@ -60,7 +60,8 @@ def context_of(request_body):
 
 def without_time(context):
     """Linia z czasem zmienia się między zapytaniami; reszta kontekstu ma być taka sama."""
-    return "\n".join(line for line in context.splitlines() if not line.startswith("Czas:"))
+    # Numer wypowiedzi w rozmowie i czas działania też rosną między próbami (spec, sekcja 12).
+    return "\n".join(line for line in context.splitlines() if not line.startswith(("Czas:", "Rozmowa:", "IRIS:")))
 
 
 def test_chat_through_the_whole_stack(host, ollama_stub):

@@ -177,8 +177,8 @@ def test_recall_tool_answers_from_the_graph_and_praise_reinforces_those_concepts
     turn(service, "zapamiętaj, że lampa stoi w salonie")
     before = store.concepts(["lamp"])["lamp"].strength
     r = turn(service, "Co pamiętasz o lampie?")
-    assert r["text"] == "Pamiętam lampę w salonie." and engine.offered[:2] == [
-        ["iris_recall", "iris_remember"], ["iris_recall", "iris_remember"]]
+    full = ["iris_recall", "iris_remember", "iris_history", "iris_status", "iris_remind"]
+    assert r["text"] == "Pamiętam lampę w salonie." and engine.offered[:2] == [full, full]
     tool_result = engine.calls[1][1][-1].tool_results[0]
     assert tool_result.content.startswith("lampa (siła ") and "wprost" in tool_result.content
     assert events(store, "memory.recall")[-1] == {"by": "tool", "count": 3}
@@ -206,7 +206,8 @@ def test_remote_engine_without_memory_permission_gets_only_remember_and_no_conte
     service, _, _, _ = make(engine=engine)
     turn(service, "zapamiętaj, że lampa stoi w salonie")
     turn(service, "Gdzie stoi lampa?")
-    assert engine.offered[0] == ["iris_remember"]
+    # Bez zgody na pamięć: ani iris_recall, ani iris_history (pojęcia z rozmów), spec, sekcja 12.
+    assert engine.offered[0] == ["iris_remember", "iris_status", "iris_remind"]
     assert "Pamięć IRIS" not in engine.chat_calls[0][1][-1].content
 
 

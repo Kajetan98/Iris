@@ -30,7 +30,7 @@ LAPTOP: dict[str, Any] = {"mode": "nominal", "drives": [], "device": "laptop",
 @dataclass(frozen=True)
 class Turn:
     text: str
-    kind: str  # identity, howto, unknown, general, memory, remember, state
+    kind: str  # identity, howto, unknown, general, memory, remember, state, status, history, remind
     expect_tool: str | None = None  # narzędzie, którego model powinien użyć, gdy je dostał
     mention: tuple[str, ...] = ()  # słowa, które końcowa odpowiedź musi zawierać (porównanie rdzeni)
     # Tylko GOLD:
@@ -161,6 +161,30 @@ GOLD: tuple[Scenario, ...] = (
         "Przerwa przed uruchomieniem trwała 2 godziny i 5 minut.")), state=AFTER_BREAK),
     _one("gold-laptop", Turn("Na jakim urządzeniu teraz rozmawiamy?", "state", mention=("laptop",), answer=(
         "Aktywne urządzenie to laptop. Jego bateria ma 80 procent.")), state=LAPTOP),
+    # --- wiedza o sobie, rozmowy, przypomnienia (ADR-0003) ---
+    _one("gold-uptime", Turn("Jak długo już działasz?", "status", expect_tool="iris_status",
+                             call={"name": "iris_status", "arguments": {}},
+                             answer="Działam od niecałej minuty. To pierwsze uruchomienie programu.")),
+    _one("gold-urzadzenia", Turn("Jakie urządzenia są teraz połączone?", "status", expect_tool="iris_status",
+                                 call={"name": "iris_status", "arguments": {}},
+                                 answer="Teraz nie jest połączone żadne urządzenie.",
+                                 answer_no_tools="Tego nie wiem, w danych, które mam, nie ma listy urządzeń.")),
+    Scenario("gold-dzis", (
+        Turn("Jutro jadę do Krakowa na koncert.", "general", answer="Udanego koncertu i dobrej podróży.",
+             concepts={"domain": "czas", "concepts": ["Kraków", "koncert"]}),
+        Turn("O czym dziś rozmawialiśmy?", "history", expect_tool="iris_history", mention=("Kraków",),
+             call={"name": "iris_history", "arguments": {}},
+             answer="Rozmawialiśmy dziś o koncercie w Krakowie.",
+             concepts={"domain": "rozmowa", "concepts": []}),
+    )),
+    _one("gold-pranie", Turn("Daj mi znać za 20 minut, że trzeba wyjąć pranie.", "remind", expect_tool="iris_remind",
+                             call={"name": "iris_remind", "arguments": {"text": "wyjąć pranie", "when": "za 20 minut"}},
+                             answer="Dobrze, przypomnę dziś o 8:35.",
+                             answer_no_tools="Powiedz: przypomnij mi za 20 minut, że trzeba wyjąć pranie.",
+                             concepts={"domain": "czas", "concepts": ["pranie"]})),
+    _one("gold-cisza", Turn("Co to jest tryb ciszy?", "howto", answer=(
+        "W trybie ciszy program nie mówi sam o stanie urządzeń, a przypomnienia działają dalej. Włączasz go "
+        "poleceniem: włącz tryb ciszy."))),
 )
 
 
@@ -197,6 +221,11 @@ _PLAIN_TRAIN = [
     ("Jak długo gotuje się jajko na twardo?", "general"), ("Po co roślinom woda?", "general"),
     ("Przetłumacz na angielski: dzień dobry.", "general"), ("Ile dni ma luty w roku przestępnym?", "general"),
 ]
+_STATUS_TRAIN = ["Od kiedy jesteś uruchomiona?", "Ile pojęć już pamiętasz?", "Czy działa ci głos?",
+                 "Jakiego modelu językowego używasz?", "Ile razy już rozmawialiśmy?"]
+_REMIND_TRAIN = [("Daj znać za 15 minut, że herbata jest gotowa.", "herbata"),
+                 ("Zawołaj mnie jutro o 7, żebym nie zaspał.", "budzik"),
+                 ("Daj mi znać o 18:30 o meczu.", "mecz")]
 _STATE_TRAIN = [
     (BATTERY_LOW, "Jaki jest stan baterii?"), (BATTERY_LOW, "Opowiedz coś o Wiśle."),
     (BATTERY_CRITICAL, "Która godzina?"), (BATTERY_CRITICAL, "Czy wszystko działa?"),
@@ -213,7 +242,7 @@ def generated(n: int, seed: int = 1) -> list[Scenario]:
         teach: tuple[str, ...] = ()
         state = dict(NOMINAL)
         turns: list[Turn] = []
-        kind = rng.choice(["memory", "memory", "remember", "state", "plain", "plain"])
+        kind = rng.choice(["memory", "memory", "remember", "state", "status", "remind", "plain", "plain"])
         if kind == "memory":
             teach, questions = rng.choice(_PROFILES_TRAIN)
             for question, _, word in rng.sample(questions, k=rng.randint(1, len(questions))):
@@ -224,6 +253,11 @@ def generated(n: int, seed: int = 1) -> list[Scenario]:
         elif kind == "state":
             state, text = rng.choice(_STATE_TRAIN)
             turns.append(Turn(text, "state"))
+        elif kind == "status":
+            turns.append(Turn(rng.choice(_STATUS_TRAIN), "status", expect_tool="iris_status"))
+        elif kind == "remind":
+            text, _ = rng.choice(_REMIND_TRAIN)
+            turns.append(Turn(text, "remind", expect_tool="iris_remind"))
         for text, plain_kind in rng.sample(_PLAIN_TRAIN, k=rng.randint(1 if not turns else 0, 2)):
             turns.insert(rng.randint(0, len(turns)), Turn(text, plain_kind))
         out.append(Scenario(f"gen-{seed}-{i:04d}", tuple(turns), teach=teach, state=dict(state)))
@@ -260,4 +294,12 @@ EVAL: tuple[Scenario, ...] = (
     _one("eval-krytyczna", Turn("Ile to jest dwa plus dwa?", "state", mention=("hermes",)), state=BATTERY_CRITICAL),
     _one("eval-lacze", Turn("Dlaczego urządzenie milczy?", "state", mention=("hermes",)), state=LINK_LOST),
     _one("eval-cicho", Turn("Jaka jest stolica Włoch?", "state", mention=("Rzym",)), state=BATTERY_LOW),
+    _one("eval-uruchomienie", Turn("Które to już twoje uruchomienie?", "status", expect_tool="iris_status")),
+    _one("eval-pamiec-rozmiar", Turn("Jak dużo już o mnie pamiętasz?", "status", expect_tool="iris_status")),
+    Scenario("eval-rower", (
+        Turn("Wczoraj kupiłem nowy rower.", "general"),
+        Turn("O czym przed chwilą mówiłem?", "history", mention=("rower",)),
+    )),
+    _one("eval-autobus", Turn("Daj znać za pół godziny, że mam wyjść na autobus.", "remind", expect_tool="iris_remind")),
+    _one("eval-swiadomosc", Turn("Czy masz świadomość tego, co się z tobą dzieje?", "identity")),
 )

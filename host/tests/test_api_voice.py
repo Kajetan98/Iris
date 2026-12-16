@@ -264,7 +264,10 @@ def test_llm_failure_in_a_voice_turn_rolls_back_the_state_slice():
         await answer_speak(ws)
         await finish_turns(service)
         first, second = (engine.calls[i][1][-1].content for i in (0, 1))
-        assert "bateria: brak danych → 71%" in first and first == second
+        def stable(text):  # numer wypowiedzi w rozmowie liczy też nieudaną turę (spec, sekcja 9)
+            return "\n".join(line for line in text.splitlines() if not line.startswith("Rozmowa:"))
+
+        assert "bateria: brak danych → 71%" in first and stable(first) == stable(second)
         ws.disconnect()
         await task
 

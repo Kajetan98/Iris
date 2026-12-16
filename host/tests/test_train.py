@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -12,6 +13,7 @@ from host.brain.llm import LLMReply, ToolCall, Usage
 from host.brain.prompt import CONTEXT_HEADER, SYSTEM_PROMPT
 from host.brain.tools import RECALL, REMEMBER
 from host.core import memory as m
+from host.core.awareness import parse_quiet, parse_reminder
 from host.core.commands import parse_switch
 from host.core.config import MemoryConfig
 from train import checks
@@ -97,6 +99,8 @@ def test_no_scenario_turn_is_a_host_memory_command():
     turns = [t for s in (*GOLD, *EVAL, *generated(200)) for t in s.turns]
     assert [t.text for t in turns if m.parse_command(t.text) is not None] == []
     assert [t.text for t in turns if parse_switch(t.text) is not None] == []  # przełączenie urządzenia też
+    now = datetime(2026, 11, 2, 8, 15, tzinfo=timezone.utc)
+    assert [t.text for t in turns if parse_reminder(t.text, now) is not None or parse_quiet(t.text) is not None] == []
     assert len({s.id for s in (*GOLD, *EVAL)}) == len(GOLD) + len(EVAL)
 
 
@@ -120,10 +124,12 @@ def test_gold_set_passes_its_own_checks_in_both_modes():
     assert len([r for r in chat if r["mode"] == "context"]) == sum(len(s.turns) for s in GOLD)
     for r in chat:
         assert r["messages"][0] == {"role": "system", "content": SYSTEM_PROMPT}
-        assert r["messages"][1]["content"].startswith(CONTEXT_HEADER) and r["messages"][-1]["role"] == "assistant"
+        # Blok kontekstu ma tylko bieżąca wypowiedź; wcześniejsze tury są w historii bez niego (spec, sekcja 12).
+        current = next(x for x in reversed(r["messages"]) if x["role"] == "user" and x["content"])
+        assert current["content"].startswith(CONTEXT_HEADER) and r["messages"][-1]["role"] == "assistant"
         assert (r["mode"] == "tools") == bool(r["tools"])
     calls = [r["messages"][-1]["tool_calls"][0]["function"] for r in chat if r["messages"][-1].get("tool_calls")]
-    assert {c["name"] for c in calls} == {"iris_recall", "iris_remember"}
+    assert {c["name"] for c in calls} == {"iris_recall", "iris_remember", "iris_status", "iris_history", "iris_remind"}
     # Wynik narzędzia w przykładzie pochodzi z prawdziwej pamięci hosta, nie z szablonu.
     after_tool = [r for r in chat if any(x["role"] == "tool" for x in r["messages"])]
     assert any("gitarę (siła 0,11, powiązane)" in x["content"] for r in after_tool for x in r["messages"] if x["role"] == "tool")
