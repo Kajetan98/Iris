@@ -1,10 +1,11 @@
+import re
 from datetime import time
 
 import pytest
 from pydantic import ValidationError
 
 from host.core.clock import ManualClock
-from host.core.config import ActiveHours, Config, ThresholdRule
+from host.core.config import ActiveHours, Config, LLMConfig, SearchConfig, ThresholdRule
 
 
 def test_defaults_match_spec_table():
@@ -224,5 +225,36 @@ def test_example_config_is_valid_and_has_no_secrets():
     # aliasy z przykładu działają w komendzie "przełącz na ..."
     assert resolve_device("komputer", {"laptop", "telefon"}, cfg.devices.aliases) == ["laptop"]
     # token i klucz API tylko w zmiennych środowiskowych (spec, sekcja 1; CLAUDE.md)
+    # (nazwy zmiennych w komentarzach są dozwolone, przypisanie klucza nawet w komentarzu nie)
     text = path.read_text().lower()
-    assert "api_key" not in text.replace("anthropic_api_key", "") and "token =" not in text
+    assert not re.search(r"(?m)^\s*#?\s*[a-z_]*(api_key|token|key)\s*=", text)
+
+
+def test_openai_compatible_engines(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[brain.llm]\nengine = "deepseek"\nmodel = "m"\nthinking_model = "t"\nthinking = "always"\n')
+    c = Config.load(p).brain.llm
+    assert (c.base_url, c.thinking_model, c.thinking, c.stream) == ("https://api.deepseek.com", "t", "always", True)
+    assert LLMConfig(engine="kimi", model="k").base_url == "https://api.moonshot.ai/v1"
+    assert LLMConfig(engine="kimi", model="k", base_url="https://api.moonshot.cn/v1").base_url == "https://api.moonshot.cn/v1"
+    with pytest.raises(ValidationError, match="base_url"):
+        LLMConfig(engine="openai", model="m")
+    with pytest.raises(ValidationError, match="model"):
+        LLMConfig(engine="deepseek")
+
+
+@pytest.mark.parametrize("bad", [{"thinking": "zawsze"}, {"thinking_extra_tokens": -1}, {"thinking_timeout_s": 0}, {"thinking_effort": "huge"}])
+def test_thinking_settings_are_validated(bad):
+    with pytest.raises(ValidationError):
+        LLMConfig(engine="ollama", model="m", **bad)
+
+
+def test_search_config(tmp_path):
+    assert Config().brain.search.engine == "none"
+    p = tmp_path / "c.toml"
+    p.write_text('[brain.search]\nengine = "brave"\nmax_results = 3\n')
+    s = Config.load(p).brain.search
+    assert (s.engine, s.max_results, s.timeout_s, s.lang) == ("brave", 3, 10.0, "pl")
+    for bad in ({"engine": "google"}, {"max_results": 0}, {"max_results": 11}, {"api_key": "x"}):
+        with pytest.raises(ValidationError):
+            SearchConfig(**bad)

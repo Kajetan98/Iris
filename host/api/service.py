@@ -113,6 +113,7 @@ class HostService:
         assistant: "Assistant | None" = None,
         stt: "STTEngine | None" = None,
         tts: "TTSEngine | None" = None,
+        search: Any = None,
     ) -> None:
         self.config = config
         self.clock = clock
@@ -120,6 +121,7 @@ class HostService:
         self.on_audio = on_audio or (lambda frame: None)
         self.assistant = assistant
         self.stt, self.tts = stt, tts
+        self.search = search  # host.brain.search.BraveSearch albo None (spec, sekcja 12)
         self.voice: "VoicePipeline | None" = None
         self.voice_status = "disabled"  # disabled | ready | error
         self._voice_tasks: set[asyncio.Task[None]] = set()

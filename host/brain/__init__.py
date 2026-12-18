@@ -61,6 +61,25 @@ def build_engine(cfg: LLMConfig) -> LLMEngine | None:
             timeout_s=cfg.timeout_s,
             retries=cfg.retries,
             temperature=cfg.temperature,
+            thinking_model=cfg.thinking_model,
+            thinking_extra_tokens=cfg.thinking_extra_tokens,
+            thinking_timeout_s=cfg.thinking_timeout_s,
+        )
+    if cfg.engine in ("openai", "deepseek", "kimi"):
+        from host.brain.openai_compat import OpenAICompatEngine, api_key
+
+        assert cfg.model is not None and cfg.base_url is not None  # gwarantuje walidator LLMConfig
+        return OpenAICompatEngine(
+            cfg.model,
+            base_url=cfg.base_url,
+            provider=cfg.engine,
+            key=api_key(cfg.engine),
+            timeout_s=cfg.timeout_s,
+            retries=cfg.retries,
+            temperature=cfg.temperature,
+            thinking_model=cfg.thinking_model,
+            thinking_extra_tokens=cfg.thinking_extra_tokens,
+            thinking_timeout_s=cfg.thinking_timeout_s,
         )
     if cfg.engine == "claude":
         from host.brain.claude import ClaudeEngine
@@ -74,6 +93,9 @@ def build_engine(cfg: LLMConfig) -> LLMEngine | None:
             effort=cfg.effort,
             fallbacks=cfg.fallbacks,
             thinking_headroom_tokens=cfg.thinking_headroom_tokens,
+            thinking_effort=cfg.thinking_effort,
+            thinking_extra_tokens=cfg.thinking_extra_tokens,
+            thinking_timeout_s=cfg.thinking_timeout_s,
         )
     raise LLMConfigError(f"nieznany silnik LLM: {cfg.engine!r}")
 

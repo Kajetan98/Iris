@@ -57,6 +57,8 @@ _FINISH: dict[str | None, FinishReason] = {
 
 class ClaudeEngine:
     supports_tools = True
+    supports_stream = True
+    supports_thinking = True
 
     def __init__(
         self,
@@ -68,6 +70,9 @@ class ClaudeEngine:
         effort: str = "low",
         fallbacks: bool = True,
         thinking_headroom_tokens: int = 2000,
+        thinking_effort: str = "high",
+        thinking_extra_tokens: int = 6000,
+        thinking_timeout_s: float = 120.0,
         client: anthropic.AsyncAnthropic | None = None,
     ) -> None:
         self.model = model
@@ -76,6 +81,9 @@ class ClaudeEngine:
         self._retries = retries
         self._effort = effort
         self._headroom = thinking_headroom_tokens
+        self._thinking_effort = thinking_effort
+        self._thinking_extra = thinking_extra_tokens
+        self._thinking_timeout = thinking_timeout_s
         self._use_fallbacks = fallbacks and model in FALLBACK_MODELS
         self._client = client
         self._owns_client = client is None
@@ -102,12 +110,13 @@ class ClaudeEngine:
 
     async def complete(
         self, system: str, messages: Sequence[Message], *, max_tokens: int, tools: Sequence[ToolSpec] = (),
-        allow_calls: bool = True,
+        allow_calls: bool = True, thinking: bool = False, on_text: Any = None,
     ) -> LLMReply:
-        # Tokeny myślenia liczą się do max_tokens, więc odpowiedź dostaje zapas ponad swój limit.
+        # Tokeny myślenia liczą się do max_tokens, więc odpowiedź dostaje zapas ponad swój limit;
+        # tryb myślenia (spec, sekcja 12) dostaje wyższy effort i jeszcze większy zapas.
         request: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max_tokens + self._headroom,
+            "max_tokens": max_tokens + self._headroom + (self._thinking_extra if thinking else 0),
             "system": system,
             "messages": [_message_param(m) for m in messages],
         }
@@ -118,11 +127,26 @@ class ClaudeEngine:
             ]
             if not allow_calls:
                 request["tool_choice"] = {"type": "none"}
-        if self._effort != "off":
-            request["output_config"] = {"effort": self._effort}
+        effort = self._thinking_effort if thinking else self._effort
+        if effort != "off":
+            request["output_config"] = {"effort": effort}
         client = self._get_client()
+        if thinking:
+            client = client.with_options(timeout=self._thinking_timeout)
+        # Po wypowiedzianym tekście błąd nie jest już chwilową niedostępnością: ponowienie powtórzyłoby zdania.
+        emitted = [False]
+
+        async def forward(text: str) -> None:
+            emitted[0] = True
+            await on_text(text)
+
+        def unavailable(message: str) -> LLMError:
+            return (LLMError if emitted[0] else LLMUnavailable)(message)
+
         try:
-            if self._use_fallbacks:
+            if on_text is not None:
+                response = await self._stream(client, request, forward)
+            elif self._use_fallbacks:
                 response = await client.beta.messages.create(
                     betas=[FALLBACK_BETA], fallbacks="default", **request
                 )
@@ -140,21 +164,31 @@ class ClaudeEngine:
             anthropic.APITimeoutError,
             anthropic.APIConnectionError,
         ):
-            raise LLMUnavailable(f"brak połączenia z Claude API lub limit czasu {self._timeout:g} s") from None
+            raise unavailable(f"brak połączenia z Claude API lub limit czasu {self._timeout:g} s") from None
         except (
             anthropic.RateLimitError,
             anthropic.OverloadedError,
             anthropic.InternalServerError,
             anthropic.DeadlineExceededError,
         ) as e:
-            raise LLMUnavailable(f"Claude API zwróciło {e.status_code}: {_message(e)}") from None
+            raise unavailable(f"Claude API zwróciło {e.status_code}: {_message(e)}") from None
         except anthropic.APIStatusError as e:
             if e.status_code >= 500:
-                raise LLMUnavailable(f"Claude API zwróciło {e.status_code}: {_message(e)}") from None
+                raise unavailable(f"Claude API zwróciło {e.status_code}: {_message(e)}") from None
             raise LLMError(f"Claude API zwróciło {e.status_code}: {_message(e)}") from None
         except anthropic.AnthropicError as e:
             raise LLMError(f"błąd SDK Claude: {type(e).__name__}") from None
         return self._parse(response)
+
+    async def _stream(self, client: Any, request: dict[str, Any], on_text: Any) -> Any:
+        """Strumień SDK: tekst trafia do `on_text` w trakcie, wynik to pełna wiadomość jak bez strumienia."""
+        api = client.beta.messages if self._use_fallbacks else client.messages
+        extra: dict[str, Any] = {"betas": [FALLBACK_BETA], "fallbacks": "default"} if self._use_fallbacks else {}
+        async with api.stream(**extra, **request) as stream:
+            async for text in stream.text_stream:
+                if text:
+                    await on_text(text)
+            return await stream.get_final_message()
 
     def _parse(self, response: Any) -> LLMReply:
         finish = _FINISH.get(response.stop_reason, "other")

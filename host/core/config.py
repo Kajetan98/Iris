@@ -222,11 +222,14 @@ class ApiConfig(_Model):
 
 DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
 
+# Adresy API zgodnych z OpenAI (spec, sekcja 12; ADR-0004). Nazwę modelu podaje zawsze użytkownik.
+OPENAI_BASE_URLS = {"deepseek": "https://api.deepseek.com", "kimi": "https://api.moonshot.ai/v1"}
+
 
 class LLMConfig(_Model):
-    engine: Literal["none", "ollama", "claude"] = "none"
-    model: str | None = None  # dla claude domyślnie claude-opus-5-5
-    base_url: str | None = None  # domyślnie http://localhost:11434 dla ollama, adres API dla claude
+    engine: Literal["none", "ollama", "claude", "openai", "deepseek", "kimi"] = "none"
+    model: str | None = None  # dla claude domyślnie claude-opus-5-5; dla pozostałych wymagany
+    base_url: str | None = None  # domyślnie: ollama localhost:11434, claude adres API, deepseek i kimi z OPENAI_BASE_URLS
     max_tokens: int = Field(300, gt=0)
     temperature: float | None = Field(None, ge=0, le=2)
     timeout_s: float = Field(30.0, gt=0)
@@ -235,6 +238,13 @@ class LLMConfig(_Model):
     send_memory: Literal["always", "local_only", "never"] = "local_only"  # pamięć w zapytaniu (spec, sekcja 12)
     tools: bool = True  # narzędzia pamięci iris_recall i iris_remember (spec, sekcja 12)
     max_tool_rounds: int = Field(2, ge=0, le=5)
+    # Tryb myślenia (spec, sekcja 12; ADR-0004): na żądanie ("zastanów się ..."), zawsze albo nigdy.
+    thinking: Literal["on_request", "always", "off"] = "on_request"
+    thinking_model: str | None = None  # ollama i zgodne z OpenAI: model rozumujący; bez niego ten sam model
+    thinking_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"  # claude
+    thinking_extra_tokens: int = Field(6000, ge=0)
+    thinking_timeout_s: float = Field(120.0, gt=0)
+    stream: bool = True  # tekst w trakcie generowania, mowa zdanie po zdaniu (spec, sekcja 12)
     # Tylko claude:
     effort: Literal["off", "low", "medium", "high", "xhigh", "max"] = "low"  # off = bez parametru
     thinking_headroom_tokens: int = Field(2000, ge=0)
@@ -260,6 +270,10 @@ class LLMConfig(_Model):
                 self.model = DEFAULT_CLAUDE_MODEL
         elif self.engine != "none" and not self.model:
             raise ValueError("engine wymaga ustawienia model")
+        if self.engine in OPENAI_BASE_URLS and not self.base_url:
+            self.base_url = OPENAI_BASE_URLS[self.engine]
+        if self.engine == "openai" and not self.base_url:
+            raise ValueError("engine = \"openai\" wymaga base_url (adres API zgodnego z OpenAI)")
         return self
 
 
@@ -333,8 +347,18 @@ class AudioConfig(_Model):
         return self
 
 
+class SearchConfig(_Model):
+    """Wyszukiwanie w internecie dla modelu (spec, sekcja 12; ADR-0004). Klucz w zmiennej BRAVE_API_KEY."""
+
+    engine: Literal["none", "brave"] = "none"
+    max_results: int = Field(5, ge=1, le=10)
+    timeout_s: float = Field(10.0, gt=0)
+    lang: str = "pl"
+
+
 class BrainConfig(_Model):
     llm: LLMConfig = LLMConfig()
+    search: SearchConfig = SearchConfig()
     stt: STTConfig = STTConfig()
     tts: TTSConfig = TTSConfig()
     audio: AudioConfig = AudioConfig()

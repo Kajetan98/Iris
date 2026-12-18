@@ -2,12 +2,13 @@
 
 import asyncio
 import inspect
+import json
 import socket
 import threading
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 
 def free_port():
@@ -108,7 +109,34 @@ def anthropic_stub_app():
             await asyncio.sleep(state["delay"])
         script = state["script"]
         status, content, headers = script.pop(0) if len(script) > 1 else script[0]
+        if body.get("stream") and status == 200:
+            return StreamingResponse(iter([anthropic_sse(content)]), media_type="text/event-stream")
         # retry-after-ms skraca odstęp między ponowieniami SDK w testach
         return JSONResponse(content, status_code=status, headers={"retry-after-ms": "10", **headers})
 
     return app, state
+
+
+def anthropic_sse(message, piece=6):
+    """Odpowiedź POST /v1/messages ze `stream: true`: zdarzenia SSE z tekstem dzielonym na kawałki."""
+    events = [("message_start", {"type": "message_start", "message": {
+        **message, "content": [], "stop_reason": None, "usage": {**message["usage"], "output_tokens": 1}}})]
+    for i, block in enumerate(message["content"]):
+        if block["type"] == "text":
+            events.append(("content_block_start", {"type": "content_block_start", "index": i,
+                                                   "content_block": {"type": "text", "text": ""}}))
+            text = block["text"]
+            for at in range(0, len(text), piece):
+                events.append(("content_block_delta", {"type": "content_block_delta", "index": i,
+                                                       "delta": {"type": "text_delta", "text": text[at:at + piece]}}))
+        else:
+            events.append(("content_block_start", {"type": "content_block_start", "index": i,
+                                                   "content_block": {**block, "input": {}}}))
+            events.append(("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {
+                "type": "input_json_delta", "partial_json": json.dumps(block.get("input", {}))}}))
+        events.append(("content_block_stop", {"type": "content_block_stop", "index": i}))
+    events.append(("message_delta", {"type": "message_delta",
+                                     "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
+                                     "usage": {"output_tokens": message["usage"]["output_tokens"]}}))
+    events.append(("message_stop", {"type": "message_stop"}))
+    return "".join(f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n" for name, data in events).encode()

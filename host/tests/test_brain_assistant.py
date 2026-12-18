@@ -214,3 +214,151 @@ def test_toml_section(tmp_path):
 def test_invalid_llm_config_is_rejected(bad):
     with pytest.raises(Exception):
         LLMConfig.model_validate({"engine": "ollama", "model": "m", **bad})
+
+
+# --- tryb myślenia i odpowiedź zdanie po zdaniu (ADR-0004) ---
+
+from host.brain.assistant import SentenceSplitter, wants_thinking  # noqa: E402
+from host.brain.llm import ToolCall  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("Zastanów się, ile to 17 razy 23", True),
+        ("iris, pomyśl dobrze: co wybrać?", True),
+        ("Irys pomyśl dokładnie", False),  # tylko "iris" jako zwrot
+        ("IRIS przemyśl to jeszcze raz", True),
+        ("rozważ dwie opcje", True),
+        ("  pomyśl dokładnie o tym", True),
+        ("Pomyśl", False),
+        ("Nie zastanów się", False),
+        ("rozważny wybór", False),
+        ("przemyślenia", False),
+    ],
+)
+def test_thinking_phrases(text, expected):
+    assert wants_thinking(text) is expected
+
+
+def split(pieces):
+    s = SentenceSplitter()
+    out = [x for p in pieces for x in s.feed(p)]
+    return out + s.flush()
+
+
+def test_sentence_splitter():
+    assert split(["Dzień dob", "ry. To jest np. test ", "2.5 litra. Ile", " to?", "\n- lista", "\nKoniec"]) == [
+        "Dzień dobry.", "To jest np. test 2.5 litra.", "Ile to?", "- lista", "Koniec"]
+    assert split(["Jest 14. ", "Wow! Tak… ", "dalej"]) == ["Jest 14. Wow!", "Tak…", "dalej"]
+    assert split(["Bez kropki na końcu"]) == ["Bez kropki na końcu"]
+    assert split(["", "  ", "\n\n"]) == []
+
+
+class StreamEngine(ScriptedEngine):
+    """Silnik ze strumieniem i myśleniem: tekst odpowiedzi oddaje kawałkami po 5 znaków."""
+
+    supports_stream = True
+    supports_thinking = True
+    supports_tools = True
+
+    def __init__(self, replies, *, piece=5):
+        super().__init__(replies)
+        self.piece = piece
+        self.kwargs = []
+
+    async def complete(self, system, messages, *, max_tokens, tools=(), allow_calls=True, thinking=False, on_text=None):
+        self.kwargs.append({"thinking": thinking, "stream": on_text is not None})
+        reply = await super().complete(system, messages, max_tokens=max_tokens)
+        if on_text is not None:
+            for i in range(0, len(reply.text), self.piece):
+                await on_text(reply.text[i:i + self.piece])
+        return reply
+
+
+class Box:
+    """Skrzynka narzędzi z jednym narzędziem bez skutków."""
+
+    def specs(self, *, remote):
+        from host.brain.tools import STATUS
+
+        return [STATUS]
+
+    async def call(self, call):
+        from host.brain.llm import ToolResult
+
+        return ToolResult(call.id, call.name, "Stan: działa.")
+
+    async def context(self, text, *, remote):
+        return []
+
+
+def collect(assistant, text, **kw):
+    said = []
+
+    async def on_sentence(s):
+        said.append(s)
+
+    answer = run(assistant.ask(text, state=STATE, now=T0, on_sentence=on_sentence, **kw))
+    return answer, said
+
+
+def test_thinking_is_passed_only_for_thinking_turns():
+    engine = StreamEngine(["Dobrze."])
+    assistant = Assistant(engine, cfg())
+    run(assistant.ask("Cześć", state=STATE, now=T0))
+    run(assistant.ask("Zastanów się nad planem", state=STATE, now=T0))
+    assert [k["thinking"] for k in engine.kwargs] == [False, True]
+    assert engine.calls[-1][1][-1].content.endswith("Zastanów się nad planem")  # wypowiedź bez zmian
+    engine = StreamEngine(["Dobrze."])
+    run(Assistant(engine, cfg(thinking="always")).ask("Cześć", state=STATE, now=T0))
+    run(Assistant(engine, cfg(thinking="off")).ask("Zastanów się", state=STATE, now=T0))
+    assert [k["thinking"] for k in engine.kwargs] == [True, False]
+
+
+def test_simple_engines_never_get_new_arguments():
+    assistant, engine = make(["Dobrze."], thinking="always")
+    answer, said = collect(assistant, "Pomyśl dobrze o tym")
+    assert answer.text == "Dobrze." and said == ["Dobrze."]  # ScriptedEngine nie przyjmuje thinking ani on_text
+
+
+def test_streamed_sentences_are_spoken_during_generation():
+    engine = StreamEngine(["**Jest** czternasta. Coś jeszcze?\nTak"])
+    answer, said = collect(Assistant(engine, cfg()), "Która godzina?")
+    assert engine.kwargs[0]["stream"] is True
+    assert said == ["Jest czternasta.", "Coś jeszcze?", "Tak"]
+    assert answer.text == "Jest czternasta. Coś jeszcze? Tak"
+
+
+def test_tool_round_text_is_spoken_and_part_of_the_answer():
+    first = LLMReply("Sprawdzam.", "tool_use", "s", Usage(1, 1), (ToolCall("c1", "iris_status", {}),))
+    engine = StreamEngine([first, "Wszystko działa."])
+    assistant = Assistant(engine, cfg())
+    answer, said = collect(assistant, "Jak się masz?", tools=Box())
+    assert said == ["Sprawdzam.", "Wszystko działa."]
+    assert answer.text == "Sprawdzam. Wszystko działa." and answer.tool_rounds == 1
+    assert assistant.history[-1].content == "Sprawdzam. Wszystko działa."
+
+
+def test_stream_off_gives_sentences_after_the_whole_reply():
+    engine = StreamEngine(["Raz. Dwa."])
+    answer, said = collect(Assistant(engine, cfg(stream=False)), "Policz")
+    assert engine.kwargs[0]["stream"] is False
+    assert said == ["Raz.", "Dwa."] and answer.text == "Raz. Dwa."
+
+
+def test_error_after_spoken_sentence_keeps_history():
+    class Broken(StreamEngine):
+        async def complete(self, system, messages, *, max_tokens, on_text=None, **kw):
+            await on_text("Pierwsze zdanie. Dru")
+            raise LLMError("przerwane")
+
+    assistant = Assistant(Broken(["x"]), cfg())
+    said = []
+
+    async def on_sentence(s):
+        said.append(s)
+
+    with pytest.raises(LLMError):
+        run(assistant.ask("Opowiedz", state=STATE, now=T0, on_sentence=on_sentence))
+    assert said == ["Pierwsze zdanie."] and assistant.history == []

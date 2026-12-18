@@ -26,7 +26,7 @@ uvicorn host.api.main:app --host 127.0.0.1 --port 8000
 
 `iris.example.toml` ustawia lokalny LLM (Ollama), Whisper do rozpoznawania mowy i polski głos Pipera. Głos (plik `.onnx` z `.onnx.json` obok) trzeba pobrać ręcznie do katalogu `voices/`. `iris.toml`, `voices/`, certyfikaty i baza nie trafiają do repozytorium (`.gitignore`).
 
-Zamiast Ollamy można użyć Claude API: `engine = "claude"`, klucz w zmiennej `ANTHROPIC_API_KEY` (nigdy w pliku). Wszystkie opcje: `host/core/config.py`. Bez `[brain.stt]` i `[brain.tts]` host działa, ale nie rozmawia głosem. Sprawdzenie toru głosowego na prawdziwych modelach: `python -m host.brain.selftest --config iris.toml`.
+Zamiast Ollamy można użyć Claude API: `engine = "claude"`, klucz w zmiennej `ANTHROPIC_API_KEY` (nigdy w pliku). Inne silniki (ADR-0004): `engine = "deepseek"` (klucz `DEEPSEEK_API_KEY`), `engine = "kimi"` (klucz `MOONSHOT_API_KEY`) albo `engine = "openai"` z `base_url` dowolnego API zgodnego z OpenAI (np. vLLM, llama.cpp, LM Studio; klucz `IRIS_LLM_API_KEY`). `model` jest wymagany: nazwy modeli zmieniają się u dostawców, więc weź aktualną z ich konsoli. Wszystkie opcje: `host/core/config.py`. Bez `[brain.stt]` i `[brain.tts]` host działa, ale nie rozmawia głosem. Sprawdzenie toru głosowego na prawdziwych modelach: `python -m host.brain.selftest --config iris.toml`.
 
 Na komputerze z hostem klient otwiera się pod `http://localhost:8000/app/`.
 
@@ -56,6 +56,14 @@ IRIS jest programem: nie twierdzi, że coś czuje, ale ma dostęp do danych o so
 - Rozmowy: host zapisuje, kiedy rozmowa się odbyła, ile miała wypowiedzi i jakie pojęcia w niej padły, bez treści wypowiedzi. IRIS może więc powiedzieć "wczoraj rozmawialiśmy o basenie" i nawiązać do poprzedniej rozmowy. "Zapomnij wszystko" usuwa też rozmowy. Podgląd: `GET /episodes`.
 - Przypomnienia: "przypomnij mi za 10 minut, że wyjąć pranie", "przypomnij mi jutro o 9 o fryzjerze", "jakie mam przypomnienia", "usuń przypomnienia" (działa bez LLM). Z modelem także inne sformułowania ("daj mi znać za pół godziny..."). W ustalonym czasie IRIS mówi przypomnienie na aktywnym urządzeniu; bez połączonego urządzenia doda je na początek następnej odpowiedzi. Podgląd i usuwanie: `GET /reminders`, `DELETE /reminders/{id}`.
 - Sama mówi też o niskiej baterii i wysokiej temperaturze aktywnego urządzenia, najwyżej 2 razy na godzinę. "Włącz tryb ciszy" wstrzymuje te komunikaty (przypomnienia działają dalej), "wyłącz tryb ciszy" je przywraca. Ustawienia: `[initiative]` w `iris.toml` (`announce`, `max_per_hour`, `max_reminders`, `reminder_keep_days`).
+
+## Myślenie, wyszukiwanie i szybsze odpowiedzi
+
+Zasady: spec, sekcja 12; decyzja: `docs/adr/0004-silniki-openai-myslenie-wyszukiwanie.md`.
+
+- Tryb myślenia: wypowiedź zaczynająca się od "zastanów się", "pomyśl dobrze", "pomyśl dokładnie", "przemyśl" albo "rozważ" dostaje dłuższe myślenie (Claude: `thinking_effort`, inne silniki: `thinking_model`, gdy ustawiony) i większy limit odpowiedzi. `thinking = "always"` w `[brain.llm]` włącza go dla każdej tury, `"off"` wyłącza.
+- Wyszukiwanie: `[brain.search]` z `engine = "brave"` i kluczem w zmiennej `BRAVE_API_KEY` daje modelowi narzędzie `iris_web_search` (pogoda, wyniki, godziny otwarcia). Zapytanie trafia do Brave; zapytanie z danymi wrażliwymi (zdrowie, adres, pieniądze) nie jest wysyłane. Host zapisuje tylko zdarzenie `web.search` z liczbą wyników, bez treści.
+- Szybsze odpowiedzi: przy `stream = true` (domyślnie) IRIS mówi pierwsze zdanie, gdy tylko model je napisze, zamiast czekać na całą odpowiedź.
 
 ## Telefon: instalacja jako aplikacja
 

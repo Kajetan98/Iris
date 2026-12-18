@@ -357,3 +357,81 @@ def test_missing_key_gives_a_clear_http_error(stub, monkeypatch):
     with local_client(create_app(cfg, ManualClock(), run_tick_loop=False)) as c:
         r = c.post("/chat", json={"text": "Cześć"})
     assert r.status_code == 502 and "ANTHROPIC_API_KEY" in r.json()["detail"]
+
+
+# --- tryb myślenia i strumień (ADR-0004) ---
+
+
+def test_thinking_turn_uses_thinking_effort_and_extra_tokens(stub):
+    eng = engine(stub, effort="low", thinking_effort="max", thinking_headroom_tokens=100, thinking_extra_tokens=1000)
+
+    async def go():
+        try:
+            await eng.complete("S", [Message("user", "Zastanów się")], max_tokens=300, thinking=True)
+            await eng.complete("S", [Message("user", "Cześć")], max_tokens=300)
+        finally:
+            await eng.aclose()
+
+    asyncio.run(go())
+    thinking, plain = (r["body"] for r in stub["requests"])
+    assert (thinking["output_config"], thinking["max_tokens"]) == ({"effort": "max"}, 1400)
+    assert (plain["output_config"], plain["max_tokens"]) == ({"effort": "low"}, 400)
+
+
+def test_stream_emits_text_and_returns_full_reply(stub):
+    stub["script"] = [(200, anthropic_message("Jest czternasta. Coś jeszcze?"), {})]
+    pieces = []
+
+    async def on_text(piece):
+        pieces.append(piece)
+
+    async def go():
+        eng = engine(stub)
+        try:
+            return await eng.complete("S", [Message("user", "Która godzina?")], max_tokens=50, on_text=on_text)
+        finally:
+            await eng.aclose()
+
+    reply = asyncio.run(go())
+    assert stub["requests"][0]["body"]["stream"] is True
+    assert stub["requests"][0]["body"]["fallbacks"] == "default"
+    assert len(pieces) > 1 and "".join(pieces) == "Jest czternasta. Coś jeszcze?"
+    assert (reply.text, reply.finish, reply.usage.output_tokens) == ("Jest czternasta. Coś jeszcze?", "stop", 9)
+
+
+def test_stream_with_tool_use_is_assembled(stub):
+    content = [{"type": "text", "text": "Sprawdzam."},
+               {"type": "tool_use", "id": "toolu_1", "name": "iris_status", "input": {"x": 1}}]
+    stub["script"] = [(200, anthropic_message(content=content, stop_reason="tool_use"), {})]
+
+    async def on_text(piece):
+        pass
+
+    async def go():
+        eng = engine(stub, fallbacks=False)
+        try:
+            return await eng.complete("S", [Message("user", "Jak stan?")], max_tokens=50, on_text=on_text)
+        finally:
+            await eng.aclose()
+
+    reply = asyncio.run(go())
+    assert stub["requests"][0]["path"] == "/v1/messages" and "fallbacks" not in stub["requests"][0]["body"]
+    assert reply.finish == "tool_use" and reply.text == "Sprawdzam."
+    assert [(c.id, c.name, c.arguments) for c in reply.tool_calls] == [("toolu_1", "iris_status", {"x": 1})]
+
+
+def test_stream_error_before_text_is_unavailable(stub):
+    stub["script"] = [(529, anthropic_error("overloaded_error"), {})]
+
+    async def on_text(piece):
+        raise AssertionError("bez tekstu")
+
+    with pytest.raises(LLMUnavailable):
+        async def go():
+            eng = engine(stub)
+            try:
+                await eng.complete("S", [Message("user", "?")], max_tokens=50, on_text=on_text)
+            finally:
+                await eng.aclose()
+
+        asyncio.run(go())

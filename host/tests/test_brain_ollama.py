@@ -309,3 +309,69 @@ def test_real_connection_refused_is_unavailable():
             await eng.aclose()
 
     asyncio.run(scenario())
+
+
+# --- tryb myślenia i strumień (ADR-0004) ---
+
+
+def test_thinking_switches_model_num_predict_and_timeout():
+    rec = Recorder(json_response(OK))
+    eng, _ = engine_for(rec, thinking_model="qwen-think", thinking_extra_tokens=500, timeout_s=10, thinking_timeout_s=99)
+    asyncio.run(eng.complete("S", [Message("user", "Rozważ to")], max_tokens=50, thinking=True))
+    body = json.loads(rec.requests[0].content)
+    assert (body["model"], body["options"]["num_predict"], body["stream"]) == ("qwen-think", 550, False)
+    assert rec.requests[0].extensions["timeout"]["read"] == 99
+
+
+def ndjson(*chunks):
+    return "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in chunks).encode()
+
+
+def test_stream_emits_pieces_and_returns_full_reply():
+    body = ndjson(
+        {"model": "bielik:11b", "message": {"role": "assistant", "content": "Jest "}, "done": False},
+        {"model": "bielik:11b", "message": {"role": "assistant", "content": "14:05."}, "done": False},
+        {"model": "bielik:11b", "message": {"role": "assistant", "content": ""}, "done": True,
+         "done_reason": "stop", "prompt_eval_count": 42, "eval_count": 7},
+    )
+    rec = Recorder(httpx.Response(200, content=body))
+    eng, _ = engine_for(rec)
+    pieces = []
+
+    async def on_text(piece):
+        pieces.append(piece)
+
+    reply = asyncio.run(eng.complete("S", [Message("user", "?")], max_tokens=50, on_text=on_text))
+    assert json.loads(rec.requests[0].content)["stream"] is True
+    assert pieces == ["Jest ", "14:05."]
+    assert (reply.text, reply.finish, reply.usage.input_tokens) == ("Jest 14:05.", "stop", 42)
+
+
+def test_stream_tool_calls_and_incomplete_stream():
+    call = {"function": {"name": "iris_status", "arguments": {}}}
+    body = ndjson({"model": "m", "message": {"role": "assistant", "content": "", "tool_calls": [call]}, "done": False},
+                  {"model": "m", "message": {"content": ""}, "done": True, "done_reason": "stop"})
+    eng, _ = engine_for(Recorder(httpx.Response(200, content=body)))
+
+    async def on_text(piece):
+        pass
+
+    reply = asyncio.run(eng.complete("S", [Message("user", "?")], max_tokens=50, on_text=on_text))
+    assert reply.finish == "tool_use" and reply.tool_calls[0].name == "iris_status"
+    cut = ndjson({"model": "m", "message": {"content": "Pół"}, "done": False})
+    eng, sleeps = engine_for(Recorder(httpx.Response(200, content=cut)), retries=2)
+    with pytest.raises(LLMError, match="niekompletna"):
+        asyncio.run(eng.complete("S", [Message("user", "?")], max_tokens=50, on_text=on_text))
+    assert sleeps == []
+
+
+def test_stream_503_is_retried_like_plain_request():
+    body = ndjson({"model": "m", "message": {"content": "Tak."}, "done": True, "done_reason": "stop"})
+    rec = Recorder(json_response({"error": "ładuje się"}, 503), httpx.Response(200, content=body))
+    eng, sleeps = engine_for(rec, retries=1)
+
+    async def on_text(piece):
+        pass
+
+    assert asyncio.run(eng.complete("S", [Message("user", "?")], max_tokens=50, on_text=on_text)).text == "Tak."
+    assert sleeps == [0.5]

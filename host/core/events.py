@@ -25,6 +25,7 @@ HostEventType = Literal[
     "reminder.missed",
     "initiative.say",
     "initiative.quiet",
+    "web.search",
 ]
 
 

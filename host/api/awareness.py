@@ -278,7 +278,8 @@ class Awareness:
 
 
 class TurnBox:
-    """Narzędzia jednej tury: pamięć (host/api/memory.py) oraz stan, rozmowy i przypomnienia (ToolBox)."""
+    """Narzędzia jednej tury: pamięć (host/api/memory.py), stan, rozmowy, przypomnienia i wyszukiwanie
+    w internecie (ToolBox)."""
 
     def __init__(self, awareness: Awareness, memory_tools: "TurnTools | None") -> None:
         self.awareness = awareness
@@ -289,12 +290,15 @@ class TurnBox:
         return self.memory_tools.recalled if self.memory_tools is not None else []
 
     def specs(self, *, remote: bool) -> list["ToolSpec"]:
-        from host.brain.tools import HISTORY, REMIND, STATUS
+        from host.brain.tools import HISTORY, REMIND, STATUS, WEB_SEARCH
 
         out = list(self.memory_tools.specs(remote=remote)) if self.memory_tools is not None else []
         if self.memory_tools is not None and self.awareness.service.memory.allowed_for(remote):
             out.append(HISTORY)  # zawiera pojęcia, więc jak iris_recall (spec, sekcja 12)
-        return [*out, STATUS, REMIND]
+        out += [STATUS, REMIND]
+        if self.awareness.service.search is not None:
+            out.append(WEB_SEARCH)
+        return out
 
     async def call(self, call: "ToolCall") -> "ToolResult":
         from host.brain.llm import ToolResult
@@ -309,9 +313,32 @@ class TurnBox:
         if call.name == "iris_remind":
             text, error = self.awareness.remind_tool(call.arguments.get("text"), call.arguments.get("when"))
             return ToolResult(call.id, call.name, text, is_error=error)
+        if call.name == "iris_web_search":
+            text, error = await self.web_search(call.arguments.get("query"))
+            return ToolResult(call.id, call.name, text, is_error=error)
         if self.memory_tools is not None:
             return await self.memory_tools.call(call)
         return ToolResult(call.id, call.name, f"Nieznane narzędzie: {call.name}.", is_error=True)
+
+    async def web_search(self, query: Any) -> tuple[str, bool]:
+        """Wyszukiwanie dla modelu (spec, sekcja 12). Zapytanie i wyniki nie trafiają do zdarzeń ani logów."""
+        from host.brain.search import MAX_QUERY, SENSITIVE, SearchError, format_results
+
+        service = self.awareness.service
+        if service.search is None:
+            return "Wyszukiwanie jest wyłączone.", True
+        if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY:
+            return f"Argument query musi być niepustym tekstem (do {MAX_QUERY} znaków).", True
+        if m.is_sensitive(query, self.awareness.config.memory.sensitive_words):
+            return SENSITIVE, True
+        try:
+            results = await service.search.search(query.strip())
+        except SearchError as e:
+            service._persist([service._event("web.search", ok=False, results=0)])
+            log.warning("wyszukiwanie nie działa: %s", e)
+            return f"Wyszukiwanie nie działa ({e}).", True
+        service._persist([service._event("web.search", ok=True, results=len(results))])
+        return format_results(results), False
 
     async def context(self, text: str, *, remote: bool) -> Sequence[str]:
         return [] if self.memory_tools is None else await self.memory_tools.context(text, remote=remote)

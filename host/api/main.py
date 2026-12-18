@@ -62,6 +62,7 @@ def create_app(
     assistant: Any = None,
     stt: Any = None,
     tts: Any = None,
+    search: Any = None,
     *,
     run_tick_loop: bool = True,
     token: Any = _FROM_ENV,
@@ -85,6 +86,12 @@ def create_app(
             from host.brain import build_assistant  # host.brain tylko przy włączonym LLM
 
             asst = build_assistant(cfg.brain.llm)
+        owned_search = search is None
+        srch = search
+        if srch is None and asst is not None and cfg.brain.search.engine != "none":
+            from host.brain.search import build_search
+
+            srch = build_search(cfg.brain.search)
         stt_engine, tts_engine, voice_status = stt, tts, "disabled"
         owned_voice = stt is None and tts is None
         if owned_voice and cfg.brain.stt.engine != "none":
@@ -99,7 +106,7 @@ def create_app(
                 await _close_voice(stt_engine, tts_engine, owned_voice)
                 stt_engine = tts_engine = None
                 voice_status = "error"
-        service = HostService(cfg, clk, st, assistant=asst, stt=stt_engine, tts=tts_engine)
+        service = HostService(cfg, clk, st, assistant=asst, stt=stt_engine, tts=tts_engine, search=srch)
         if voice_status == "error":
             service.voice_status = voice_status
         service.start()
@@ -117,6 +124,8 @@ def create_app(
             await _close_voice(stt_engine, tts_engine, owned_voice)
             if asst is not None and owned_assistant:
                 await asst.aclose()
+            if srch is not None and owned_search:
+                await srch.aclose()
             if owned_store:
                 st.close()
 
