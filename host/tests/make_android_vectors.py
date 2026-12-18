@@ -296,7 +296,9 @@ REMINDER_TEXTS = [
     "przypomnij mi o 18 30 o meczu", "przypomnij się jutro o 7:05, abym wziął klucze",
 ]
 WHEN_TEXTS = ["za 10 minut", "jutro o 9", "o 23:59", "o 0", "dzisiaj o 17:06", "kiedyś", "za minutę", "za dzień",
-              "o godzinie 7", "za 2 tygodnie", "za sekundę", "o dwunastej piętnaście"]
+              "o godzinie 7", "za 2 tygodnie", "za sekundę", "o dwunastej piętnaście",
+              # granice słów (\b), twarda spacja (\s) i cyfra spoza ASCII (\d) jak w Pythonie
+              "baza 5 minut", "za 10 minutami", "zaraz o 7", "o 7a", "Jutro\u00a0o\u00a09", "o \u0669"]
 
 
 def awareness() -> dict[str, Any]:

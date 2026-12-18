@@ -39,28 +39,33 @@ private val HOUR_WORDS = mapOf(
 private fun alternatives(words: Collection<String>): String =
     words.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
 
-// (?U): \w, \d, \s i \b jak w Pythonie dla tekstu Unicode; IGNORE_CASE z (?U) porównuje litery Unicode.
-private val NUM = "(?:\\d{1,3}|${alternatives(NUMBER_WORDS.keys)})"
+// \s, \w, \d i \b jak w Pythonie dla tekstu Unicode, zapisane jawnymi klasami (PyText.kt). Flaga (?U) daje to samo
+// w Javie, ale Android (ICU) jej nie zna i wyrażenie rzuca wyjątek; bez niej JVM rozumie \s, \w, \d i \b tylko w ASCII.
+// Każde \b tutaj stoi przy literze, więc wystarcza jednostronny warunek: START przed słowem, END po słowie.
+private const val WS = PY_WS_CLASS
+private const val START = "(?<!$PY_WORD_CLASS)"
+private const val END = "(?!$PY_WORD_CLASS)"
+private val NUM = "(?:$PY_DIGIT{1,3}|${alternatives(NUMBER_WORDS.keys)})"
 private const val UNIT = "(?<unit>sekund[ęy]?|minut[ęy]?|godzin[ęy]?|dni|dzień|tygodni[e]?|tydzień)"
 private const val DAY = "(?:dziś|dzisiaj|jutro|pojutrze)"
-private val HOUR = "(?:\\d{1,2}|${alternatives(HOUR_WORDS.keys)})"
-private val MINUTE = "(?:\\d{2}|${alternatives(NUMBER_WORDS.keys)})"
+private val HOUR = "(?:$PY_DIGIT{1,2}|${alternatives(HOUR_WORDS.keys)})"
+private val MINUTE = "(?:$PY_DIGIT{2}|${alternatives(NUMBER_WORDS.keys)})"
 
 private val RELATIVE = Regex(
-    "(?U)\\bza\\s+(?:(?<half>pół\\s+godziny)|(?<quarter>kwadrans)|(?<oneandhalf>półtorej\\s+godziny)|" +
-        "(?:(?<n>$NUM)\\s+)?$UNIT)\\b",
+    "${START}za$WS+(?:(?<half>pół$WS+godziny)|(?<quarter>kwadrans)|(?<oneandhalf>półtorej$WS+godziny)|" +
+        "(?:(?<n>$NUM)$WS+)?$UNIT)$END",
     RegexOption.IGNORE_CASE,
 )
 private val ABSOLUTE = Regex(
-    "(?U)(?:\\b(?<day1>$DAY)\\s+)?\\bo\\s+(?:godzinie\\s+)?(?<h>$HOUR)(?![\\w])" +
-        "(?:(?:[:.]|\\s+)(?<m>$MINUTE)(?![\\w]))?(?:\\s+(?<day2>$DAY)\\b)?",
+    "(?:$START(?<day1>$DAY)$WS+)?${START}o$WS+(?:godzinie$WS+)?(?<h>$HOUR)$END" +
+        "(?:(?:[:.]|$WS+)(?<m>$MINUTE)$END)?(?:$WS+(?<day2>$DAY)$END)?",
     RegexOption.IGNORE_CASE,
 )
 private val UNIT_SECONDS = listOf(
     "sekund" to 1L, "minut" to 60L, "godzin" to 3600L, "dni" to 86400L, "dzień" to 86400L, "tydzień" to 604800L,
     "tygodni" to 604800L,
 )
-private val SPACES = Regex("(?U)\\s+")
+private val SPACES = PY_WS_REGEX
 
 private fun number(word: String): Int {
     val w = SPACES.replace(pyLower(word), " ")
@@ -157,15 +162,18 @@ fun durationLabel(seconds: Double): String {
 
 // ---- polecenia przypomnień ----
 
-private val PREFIX = Regex("(?U)^\\s*(?:iris[\\s,:]+)?przypomnij(?:\\s+mi|\\s+się)?\\b[\\s,]*", RegexOption.IGNORE_CASE)
-private val CONJUNCTION = Regex("(?U)^(?:że|żeby|aby|abym|bym)\\b[\\s,]*", RegexOption.IGNORE_CASE)
+private val PREFIX = Regex(
+    "^$WS*(?:iris[$PY_WS_INNER,:]+)?przypomnij(?:$WS+mi|$WS+się)?$END[$PY_WS_INNER,]*",
+    RegexOption.IGNORE_CASE,
+)
+private val CONJUNCTION = Regex("^(?:że|żeby|aby|abym|bym)$END[$PY_WS_INNER,]*", RegexOption.IGNORE_CASE)
 private val LIST = Regex(
-    "(?U)^(?:iris[\\s,:]+)?(?:jakie\\s+mam\\s+przypomnienia|moje\\s+przypomnienia|pokaż\\s+przypomnienia|" +
-        "lista\\s+przypomnień|czy\\s+mam\\s+(?:jakieś\\s+)?przypomnienia)[\\s?.!]*$",
+    "^(?:iris[$PY_WS_INNER,:]+)?(?:jakie$WS+mam$WS+przypomnienia|moje$WS+przypomnienia|pokaż$WS+przypomnienia|" +
+        "lista$WS+przypomnień|czy$WS+mam$WS+(?:jakieś$WS+)?przypomnienia)[$PY_WS_INNER?.!]*$",
     RegexOption.IGNORE_CASE,
 )
 private val CANCEL = Regex(
-    "(?U)^(?:iris[\\s,:]+)?(?:usuń|anuluj|skasuj)\\s+(?:wszystkie\\s+|moje\\s+)?przypomnienia[\\s.!]*$",
+    "^(?:iris[$PY_WS_INNER,:]+)?(?:usuń|anuluj|skasuj)$WS+(?:wszystkie$WS+|moje$WS+)?przypomnienia[$PY_WS_INNER.!]*$",
     RegexOption.IGNORE_CASE,
 )
 

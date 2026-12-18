@@ -4783,6 +4783,30 @@
    {
     "text": "o dwunastej piętnaście",
     "out": "2026-12-17T12:15:00+01:00"
+   },
+   {
+    "text": "baza 5 minut",
+    "out": null
+   },
+   {
+    "text": "za 10 minutami",
+    "out": null
+   },
+   {
+    "text": "zaraz o 7",
+    "out": "2026-12-17T07:00:00+01:00"
+   },
+   {
+    "text": "o 7a",
+    "out": null
+   },
+   {
+    "text": "Jutro o 9",
+    "out": "2026-12-17T09:00:00+01:00"
+   },
+   {
+    "text": "o ٩",
+    "out": "2026-12-17T09:00:00+01:00"
    }
   ],
   "commands": [

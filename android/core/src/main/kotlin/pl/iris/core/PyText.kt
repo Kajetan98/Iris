@@ -22,6 +22,12 @@ internal val PY_WS_INNER: String = PY_WS_CLASS.substring(1, PY_WS_CLASS.length -
 /** Podział jak `str.split()` Pythona (po ciągach białych znaków). */
 internal val PY_WS_REGEX = Regex("$PY_WS_CLASS+")
 
+/** Fragment wyrażenia regularnego: znak `\w` Pythona (jak [isWordCp]). */
+internal const val PY_WORD_CLASS = "[\\p{L}\\p{N}_]"
+
+/** Fragment wyrażenia regularnego: cyfra `\d` Pythona (cyfra dziesiętna Unicode, jak [isAllDigits]). */
+internal const val PY_DIGIT = "\\p{Nd}"
+
 /** Znak słowa jak w `\w` Pythona: litera, cyfra lub inny znak liczbowy Unicode albo `_`. */
 internal fun isWordCp(cp: Int): Boolean = cp == '_'.code || when (Character.getType(cp).toByte()) {
     Character.UPPERCASE_LETTER, Character.LOWERCASE_LETTER, Character.TITLECASE_LETTER,

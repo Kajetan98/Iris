@@ -47,6 +47,17 @@ jobs:
       - name: Testy rdzenia
         run: ./gradlew :core:test --no-daemon --console=plain 2>&1 | tee build.log
 
+      # java.util.regex na Androidzie to ICU, które odrzuca część składni przyjmowanej przez JVM (np. flagę (?U)).
+      # AndroidRegexTest zapisuje wszystkie wyrażenia rdzenia, a program z tools/ kompiluje je w ICU.
+      - name: Wyrażenia regularne rdzenia w ICU (silnik Androida)
+        env:
+          IRIS_REGEX_DUMP: ${{ runner.temp }}/regex.tsv
+        run: |
+          ./gradlew :core:test --tests pl.iris.core.AndroidRegexTest --rerun --no-daemon --console=plain -q
+          pkg-config --exists icu-i18n || { sudo apt-get update -q > /dev/null && sudo apt-get install -y -q libicu-dev > /dev/null; }
+          g++ -O1 -o "$RUNNER_TEMP/icu_regex_check" tools/icu_regex_check.cpp $(pkg-config --cflags --libs icu-i18n icu-uc)
+          "$RUNNER_TEMP/icu_regex_check" "$IRIS_REGEX_DUMP"
+
       - name: APK debug
         run: ./gradlew :app:assembleDebug -PversionCode=${{ github.run_number }} --no-daemon --console=plain 2>&1 | tee -a build.log
 
@@ -81,6 +92,25 @@ jobs:
             --lineage "$RUNNER_TEMP/lineage" --rotation-min-sdk-version 28 --v4-signing-enabled false \
             --out iris-debug.apk app/build/outputs/apk/debug/app-debug.apk
           "$bt/apksigner" verify --verbose --print-certs iris-debug.apk | grep -E "^Verified using|certificate SHA-256" || true
+
+      # Wydanie dostaje tylko APK, który w emulatorze startuje i obsługuje turę rozmowy bez awarii.
+      - name: KVM dla emulatora
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Próba w emulatorze (start i polecenie bez modelu)
+        timeout-minutes: 25
+        run: bash tools/emulator_smoke.sh iris-debug.apk "$RUNNER_TEMP/smoke"
+
+      - name: Logi próby w emulatorze
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-smoke
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: ignore
 
       - name: Plik APK
         uses: actions/upload-artifact@v4
