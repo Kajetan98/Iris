@@ -286,14 +286,22 @@ def test_voice_turn_through_c_body(hermes, bodies, tmp_path):
         dec = OpusDecoder()
         pcm_out = resample(np.concatenate([dec.decode(p) for p in played]), 48000, STT_RATE)
         assert abs(dominant_hz(pcm_out) - TTS_HZ) < 5
-        assert abs(pcm_out.size / STT_RATE - 1.2) < 0.1  # dwa zdania po 0,6 s
+        assert abs(pcm_out.size / STT_RATE - 0.6) < 0.1  # pierwsze zdanie, 0,6 s (spec, sekcja 12)
         _, t_play, _ = body.wait(r"^play ")
         _, t_done, _ = body.wait(r"^played 1$", timeout=5)
         assert t_done - t_play >= int(packets) * 0.02 - 0.05  # odtwarzanie trwa tyle co nagranie
 
+        # Drugie zdanie przychodzi po końcu pierwszego (playback_gap_s), więc bufor go przyjmuje.
+        _, t_play2, line = body.wait(r"^play 2 ", timeout=10)
+        assert t_play2 >= t_done
+        played2 = read_packets(Path(line.split()[5]))
+        pcm2 = resample(np.concatenate([OpusDecoder().decode(p) for p in played2]), 48000, STT_RATE)
+        assert abs(pcm2.size / STT_RATE - 0.6) < 0.1
+        body.wait(r"^played 2$", timeout=5)
+
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=10) as http:
             acks = events(http, "action.ack")
-            assert [e["data"] for e in acks] == [{"ref": "h1", "ok": True, "err": None}]
+            assert [e["data"] for e in acks] == [{"ref": f"h{i}", "ok": True, "err": None} for i in (1, 2)]
         assert body.status()["busy"] == "0"
     finally:
         stop(*server)

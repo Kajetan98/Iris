@@ -13,7 +13,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import TYPE_CHECKING, Any, Protocol
 
 from host.core.clock import Clock
@@ -438,8 +438,14 @@ class HostService:
             limits=self._turn_limits,
             heard=lambda text: self._display("heard", text),
             replying=lambda text, truncated: self._display("reply", text, truncated),
+            respond_stream=self._voice_respond_stream if self._streams() else None,
         )
         self.voice_status = "ready"
+
+    def _streams(self) -> bool:
+        """Czy odpowiedź głosowa idzie zdanie po zdaniu (spec, sekcja 12, "Strumieniowanie")."""
+        engine = getattr(self.assistant, "engine", None)
+        return self.config.brain.llm.stream and bool(getattr(engine, "supports_stream", False))
 
     def _route_voice(self, body: Any, device: str) -> None:
         voice = self.voice
@@ -552,6 +558,9 @@ class HostService:
     async def _voice_respond(self, text: str) -> str:
         return (await self.chat(text))["text"]
 
+    async def _voice_respond_stream(self, text: str, on_sentence: Callable[[str], Awaitable[None]]) -> str:
+        return (await self.chat(text, on_sentence=on_sentence))["text"]
+
     async def _send_audio(self, frame: bytes) -> None:
         device = self._turn_target()
         ws = None if device is None else self._conns.get(device)
@@ -581,11 +590,14 @@ class HostService:
 
     # --- rozmowa ---
 
-    async def chat(self, text: str) -> dict[str, Any]:
+    async def chat(self, text: str, on_sentence: Callable[[str], Awaitable[None]] | None = None) -> dict[str, Any]:
         """Jedna tura rozmowy z LLM. Rzuca ChatDisabled, ValueError (pusta wypowiedź) lub ChatError.
 
         Tura obejmuje pobranie wycinka stanu, zapytanie i ewentualne cofnięcie wycinka, więc
-        trwa pod blokadą. Treść rozmowy nie jest zapisywana ani logowana."""
+        trwa pod blokadą. Treść rozmowy nie jest zapisywana ani logowana.
+
+        `on_sentence` dostaje odpowiedź fragmentami w kolejności mówienia: zaległe przypomnienia, potem
+        zdania modelu w trakcie generowania (spec, sekcja 12, "Strumieniowanie"); odpowiedź hosta w całości."""
         text = text.strip()
         if not text:
             raise ValueError("pusta wypowiedź")
@@ -598,8 +610,19 @@ class HostService:
         if reply is None:
             reply = await self._local_command(self._host_command, text)
         if reply is not None:
-            return self._with_late_reminders(reply)
-        return self._with_late_reminders(await self._llm_turn(text))
+            reply = self._with_late_reminders(reply)
+            if on_sentence is not None:
+                await on_sentence(reply["text"])
+            return reply
+        if on_sentence is None:
+            return self._with_late_reminders(await self._llm_turn(text))
+        if self.assistant is None:
+            raise ChatDisabled()  # przed zaległymi przypomnieniami: zostają na później
+        late = self.awareness.late_prefix()
+        if late:
+            await on_sentence(late)
+        reply = await self._llm_turn(text, on_sentence)
+        return reply if not late else {**reply, "text": f"{late} {reply['text']}"}
 
     def _host_command(self, text: str) -> str | None:
         return (self.memory.command(text, feedback=False) or self.awareness.command(text)
@@ -613,7 +636,7 @@ class HostService:
         late = self.awareness.late_prefix()
         return reply if not late else {**reply, "text": f"{late} {reply['text']}"}
 
-    async def _llm_turn(self, text: str) -> dict[str, Any]:
+    async def _llm_turn(self, text: str, on_sentence: Callable[[str], Awaitable[None]] | None = None) -> dict[str, Any]:
         assistant = self.assistant
         if assistant is None:
             raise ChatDisabled()
@@ -626,7 +649,9 @@ class HostService:
             tools = self.turn_tools()
             started = time.monotonic()
             try:
-                answer = await assistant.ask(text, state=state, now=self.clock.wall(), tools=tools)
+                answer = await assistant.ask(
+                    text, state=state, now=self.clock.wall(), tools=tools, on_sentence=on_sentence
+                )
             except BaseException as e:
                 core.rollback_prompt_slice()  # także przy anulowaniu żądania
                 if isinstance(e, LLMRefusal):

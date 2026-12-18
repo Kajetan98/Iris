@@ -106,6 +106,20 @@ def test_acks(type_, body_, err):
     assert (ack["body"]["ok"], ack["body"].get("err")) == (err is None, err)
 
 
+def test_growing_reply_caption_prints_only_new_sentences():
+    shown = []
+    b = DesktopBody(desktop_config("laptop", None), 0.0, FakeAudio(), show=shown.append)
+    for i, caption in enumerate([
+        {"turn": 4, "kind": "heard", "text": "Opowiedz"},
+        {"turn": 4, "kind": "reply", "text": "Raz.", "truncated": False},
+        {"turn": 4, "kind": "reply", "text": "Raz. Dwa.", "truncated": False},
+        {"turn": 4, "kind": "reply", "text": "Raz. Dwa.", "truncated": True},
+        {"turn": 5, "kind": "reply", "text": "Raz.", "truncated": False},
+    ]):
+        b.on_host_text(action("display", caption, f"h{i}"), 1.0)
+    assert shown == ["Rozpoznano: Opowiedz", "IRIS: Raz.", "IRIS: Dwa.", "IRIS: (odpowiedź skrócona)", "IRIS: Raz."]
+
+
 def test_inactive_device_does_not_start_utterances():
     b = body()
     b.on_host_text(action("device.active", {"active": False}), 1.0)
@@ -211,16 +225,17 @@ def test_push_to_talk_conversation_with_the_host(voice_host):
         audio.speak(sine(440, 1.5, RATE))
         await asyncio.sleep(0.2)
         runner.command("")  # Enter: koniec
-        await until(lambda: audio.played, timeout=10)
+        await until(lambda: len(audio.played) == 2, timeout=10)
 
     audio, shown = run_client(port, scenario)
-    assert shown == ["Rozpoznano: Jak się masz", "IRIS: Mam się dobrze. Dziękuję za pytanie."]
+    # Odpowiedź zdanie po zdaniu (spec, sekcja 12): każde zdanie to osobny napis i osobne odtworzenie.
+    assert shown == ["Rozpoznano: Jak się masz", "IRIS: Mam się dobrze.", "IRIS: Dziękuję za pytanie."]
     pcm, rate = stt.calls[0]
     assert rate == STT_RATE and abs(len(pcm) / 2 / rate - 1.5) < 0.06
     assert abs(dominant_hz(pcm) - 440) < 5
     played, rate = audio.played[0]
     assert rate == DECODE_RATE and abs(dominant_hz(played, rate=rate) - TTS_HZ) < 5
-    assert abs(played.size / rate - 1.2) < 0.1
+    assert all(abs(p.size / r - 0.6) < 0.1 for p, r in audio.played)
     devices = httpx.get(f"http://127.0.0.1:{port}/devices").json()["devices"]
     assert devices[0]["caps"]["has"] == ["mic", "speaker", "display"] and devices[0]["rssi"] is None
 

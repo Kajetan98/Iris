@@ -325,6 +325,7 @@ class AudioConfig(_Model):
     max_speech_s: float = Field(15.0, gt=0)
     max_pending_turns: int = Field(3, ge=1)
     serialize_playback: bool = True  # czekaj na koniec odtwarzania przed wysłaniem kolejnego
+    playback_gap_s: float = Field(0.25, ge=0)  # zapas po końcu odtwarzania (dekodowanie i start w ciele)
     body_buffer_bytes: int = Field(49152, gt=0)  # bufor odtwarzania w ciele (firmware: FW_PLAYBACK_BYTES)
     body_max_packets: int = Field(1024, gt=0)    # firmware: FW_PLAYBACK_MAX_PACKETS
     error_clip: str | None = None  # nazwa klipu zapisanego w ciele, odtwarzanego po nieudanej turze

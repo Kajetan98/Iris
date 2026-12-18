@@ -92,6 +92,7 @@ class DesktopBody(BodyModel):
         self._actions["display"] = self._act_display
         self._show = show
         self.captions: list[dict[str, Any]] = []
+        self._reply_caption: tuple[Any, str] = (None, "")  # (tura, napis) ostatniej odpowiedzi
         self.audio = audio
         self.vad = vad
         self._read_battery = battery
@@ -211,10 +212,18 @@ class DesktopBody(BodyModel):
         if (kind in ("heard", "reply")) != isinstance(text, str):
             return "bad_body"
         self.captions.append(body)
+        if kind != "reply":
+            self._reply_caption = (None, "")
         if kind == "heard":
             self._show(f"Rozpoznano: {text}")
         elif kind == "reply":
-            self._show(f"IRIS: {text}" + (" (odpowiedź skrócona)" if body.get("truncated") else ""))
+            # Odpowiedź mówiona zdanie po zdaniu: napis rośnie w obrębie tury, wypisywana jest tylko nowa część.
+            turn, previous = self._reply_caption
+            new = text[len(previous):].strip() if turn == body.get("turn") and text.startswith(previous) else text
+            self._reply_caption = (body.get("turn"), text)
+            note = " (odpowiedź skrócona)" if body.get("truncated") else ""
+            if new or note:
+                self._show(f"IRIS: {new}{note}" if new else f"IRIS:{note}")
         elif kind == "nothing":
             self._show("Nic nie rozpoznano.")
         else:

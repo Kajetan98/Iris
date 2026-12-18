@@ -95,7 +95,7 @@ class Rig:
 def test_full_turn_with_real_opus_both_ways():
     rig = Rig()
     turn = rig.utter()
-    assert rig.events[-1] == ("wait", 1.0)  # po speak potok czeka do końca odtwarzania
+    assert rig.events[-1] == ("wait", 1.25)  # po speak potok czeka do końca odtwarzania i playback_gap_s
     rig.events = rig.events[:-1]
     # wejście: STT dostaje 16 kHz s16le z poprawnie zdekodowanym tonem
     pcm, rate = rig.stt.calls[0]
@@ -310,7 +310,7 @@ def test_next_reply_waits_for_previous_playback():
     kinds = [e[0] for e in rig.events]
     first_wait = kinds.index("wait")
     assert kinds[first_wait - 1] == "announce" and "frame" in kinds[first_wait + 1:]
-    assert rig.waits == [pytest.approx(0.7, abs=0.01)] * 2
+    assert rig.waits == [pytest.approx(0.7 + AudioConfig().playback_gap_s, abs=0.01)] * 2
 
 
 def test_waiting_can_be_disabled():

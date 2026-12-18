@@ -7,6 +7,7 @@ import { Body, parseHostAddress, validDeviceId } from "./protocol.js";
 const RATE = 16000; // spec, sekcja 6
 const FRAME = RATE / 50; // 20 ms
 const MAX_UTTERANCE_S = 60;
+const SPEECH_GAP_MS = 700; // przerwa między zdaniami jednej odpowiedzi (host: playback_gap_s, spec, sekcja 6)
 const BACKOFF_MIN_MS = 500;
 const BACKOFF_MAX_MS = 5000;
 const THINKING_TIMEOUT_MS = 30000;
@@ -210,14 +211,20 @@ function showCaption({ turn: id, kind, text, truncated }) {
     turn.heard.hidden = false;
   } else if (kind === "reply") {
     // Całe zdanie od razu w DOM (czytnik ekranu dostaje je w całości), słowa odsłaniane z mową.
+    // Odpowiedź mówiona zdanie po zdaniu przychodzi jako coraz dłuższy napis: wypowiedziana część zostaje odsłonięta.
+    const shown = turn.replyText && text.startsWith(turn.replyText) ? turn.replyText.length : 0;
+    let at = 0;
     turn.reply.replaceChildren();
     turn.words = text.split(/(\s+)/).map((part) => {
       const span = document.createElement("span");
       span.textContent = part;
-      if (part.trim()) span.className = reducedMotion ? "word" : "word pending";
+      const said = at + part.length <= shown;
+      at += part.length;
+      if (part.trim()) span.className = reducedMotion || said ? "word" : "word pending";
       turn.reply.append(span);
       return span;
     });
+    turn.replyText = text;
     turn.reply.hidden = false;
     state.replyTurn = turn;
     setNote(turn, truncated ? "Odpowiedź skrócona do limitu mowy." : "");
@@ -240,18 +247,19 @@ function revealAll(turn) {
 // Słowa odsłaniane proporcjonalnie do liczby znaków w czasie odtwarzania (przybliżenie).
 function revealWithSpeech(turn, duration) {
   clearTimeout(turn.fallback);
-  if (reducedMotion || !turn.words.length) return revealAll(turn);
-  const total = turn.words.reduce((n, w) => n + w.textContent.length, 0) || 1;
+  const words = turn.words.filter((w) => w.classList.contains("pending"));
+  if (reducedMotion || !words.length) return revealAll(turn);
+  const total = words.reduce((n, w) => n + w.textContent.length, 0) || 1;
   const start = performance.now();
   let chars = 0;
-  const due = turn.words.map((w) => {
+  const due = words.map((w) => {
     const at = (chars / total) * duration * 1000;
     chars += w.textContent.length;
     return at;
   });
   const tick = () => {
     const elapsed = performance.now() - start;
-    turn.words.forEach((w, i) => {
+    words.forEach((w, i) => {
       if (due[i] <= elapsed) w.classList.remove("pending");
     });
     if (elapsed < duration * 1000) requestAnimationFrame(tick);
@@ -484,7 +492,12 @@ async function play({ audioId, packets }) {
   });
   if (turn) revealAll(turn);
   state.played.push({ audioId, packets: packets.length, duration, sampleRate: rate });
-  setUi(restState());
+  // Następne zdanie tej samej odpowiedzi przychodzi chwilę po końcu poprzedniego (spec, sekcja 6):
+  // krótka przerwa nie przełącza widoku w spoczynek.
+  clearTimeout(state.restTimer);
+  state.restTimer = setTimeout(() => {
+    if (state.ui === "speaking" && !body.playing) setUi(restState());
+  }, SPEECH_GAP_MS);
 }
 
 // --- mikrofon ---

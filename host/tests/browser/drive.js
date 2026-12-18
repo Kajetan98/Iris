@@ -71,7 +71,7 @@ const scenarios = {
     await recordStates(page);
     const t = Array.from({ length: 16000 * opts.seconds }, (_, i) => 0.4 * Math.sin((2 * Math.PI * opts.hz * i) / 16000));
     const uttId = await page.evaluate((samples) => window.iris.sayPcm(samples), t);
-    await page.waitForFunction(() => window.iris.state.played.length >= 1, null, { timeout: 20000 });
+    await page.waitForFunction((n) => window.iris.state.played.length >= n, opts.played ?? 1, { timeout: 20000 });
     await waitState(page, "idle");
     const turns = await captions(page);
     const states = await page.evaluate(() => window.__states);

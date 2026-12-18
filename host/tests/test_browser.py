@@ -139,12 +139,13 @@ def test_browser_acks_follow_the_same_rules_as_the_body():
 
 def test_voice_turn_through_the_browser(voice_host):
     base, stt = voice_host
-    out = browser("voice", base, device="przegladarka", token="", hz=440, seconds=1.5)
+    out = browser("voice", base, device="przegladarka", token="", hz=440, seconds=1.5, played=2)
     pcm, rate = stt.calls[0]
     assert rate == STT_RATE and abs(len(pcm) / 2 / rate - 1.5) < 0.06
     assert abs(dominant_hz(pcm) - 440) < 5  # host dostał to, co zakodowała przeglądarka
-    (played,) = out["played"]
-    assert played["audioId"] == 1 and abs(played["duration"] - 1.2) < 0.1  # dwa zdania po 0,6 s
+    # Odpowiedź mówiona zdanie po zdaniu (spec, sekcja 12): dwa odtworzenia po 0,6 s, drugie bez `busy`.
+    assert [p["audioId"] for p in out["played"]] == [1, 2]
+    assert all(abs(p["duration"] - 0.6) < 0.1 for p in out["played"])
     samples = np.array(out["samples"], dtype=np.int16)
     assert abs(dominant_hz(samples, rate=out["rate"]) - TTS_HZ) < 5  # przeglądarka zdekodowała odpowiedź
     assert out["caps"]["has"][:3] == ["mic", "speaker", "display"] and out["caps"]["clips"] == []
@@ -154,16 +155,17 @@ def test_voice_turn_through_the_browser(voice_host):
     states = out["states"]
     assert states[0] == "idle" and states[-1] == "idle"
     # sayPcm przechodzi przez "listening" synchronicznie, więc obserwator widzi już "thinking".
-    assert [s for s in states if s in ("thinking", "speaking")] == ["thinking", "speaking"]
+    # Między zdaniami jednej odpowiedzi widok zostaje w "speaking".
+    assert [s for s in states if s in ("thinking", "speaking", "idle")][1:] == ["thinking", "speaking", "idle"]
     with httpx.Client(base_url=base) as http:
         (dev,) = http.get("/devices").json()["devices"]
         assert dev["id"] == "przegladarka" and dev["active"] and dev["rssi"] is None
         assert dev["caps"]["has"][:3] == ["mic", "speaker", "display"]
         sent = http.get("/events", params={"type": "action.sent"}).json()["events"]
         assert [(e["data"]["type"], e["data"]["body"].get("kind")) for e in sent] == [
-            ("display", "heard"), ("display", "reply"), ("speak", None)]
+            ("display", "heard"), ("display", "reply"), ("speak", None), ("display", "reply"), ("speak", None)]
         acks = http.get("/events", params={"type": "action.ack"}).json()["events"]
-        assert [e["data"] for e in acks] == [{"ref": f"h{i}", "ok": True, "err": None} for i in (1, 2, 3)]
+        assert [e["data"] for e in acks] == [{"ref": f"h{i}", "ok": True, "err": None} for i in (1, 2, 3, 4, 5)]
 
 
 @pytest.mark.parametrize("voice_host", [""], indirect=True)

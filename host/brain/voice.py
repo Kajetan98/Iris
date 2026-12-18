@@ -32,6 +32,7 @@ from host.core.protocol import AudioFrame
 log = logging.getLogger(__name__)
 
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+OnSentence = Callable[[str], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -87,10 +88,13 @@ class VoicePipeline:
         limits: Callable[[], tuple[int, int] | None] = lambda: None,
         heard: Callable[[str], Awaitable[None]] | None = None,
         replying: Callable[[str, bool], Awaitable[None]] | None = None,
+        respond_stream: Callable[[str, OnSentence], Awaitable[str]] | None = None,
     ) -> None:
         self._stt = stt
         self._tts = tts
         self._respond = respond
+        # Odpowiedź zdanie po zdaniu (spec, sekcja 12, "Strumieniowanie"): mowa zaczyna się przed końcem odpowiedzi.
+        self._respond_stream = respond_stream
         self._send_frame = send_frame
         self._announce = announce
         self._audio = audio
@@ -142,6 +146,15 @@ class VoicePipeline:
         if self._heard is not None:
             await self._heard(text)
         t_llm = time.monotonic()
+        if self._respond_stream is not None:
+            reply, spoken, first_ms = await self._stream_turn(text)
+            log.info(
+                "tura głosowa (strumień): wypowiedź %.0f ms, stt %.0f ms, pierwsze audio po %.0f ms, "
+                "odpowiedź i mowa %.0f ms, razem %.0f ms, %d znaków -> %.1f s mowy w %d częściach",
+                utterance.duration_ms, stt_ms, first_ms, (time.monotonic() - t_llm) * 1000,
+                (time.monotonic() - started) * 1000, len(text), spoken.duration_s, spoken.sentences,
+            )
+            return VoiceTurn(transcript, reply, spoken)
         reply = (await self._respond(text)).strip()
         llm_ms = (time.monotonic() - t_llm) * 1000
         t_tts = time.monotonic()
@@ -154,45 +167,143 @@ class VoicePipeline:
         )
         return VoiceTurn(transcript, reply, spoken)
 
+    async def _stream_turn(self, text: str) -> tuple[str, Spoken, float]:
+        """Odpowiedź mówiona w trakcie: każdy fragment od `respond_stream` dostaje własne audio_id i speak.
+
+        Synteza następnego fragmentu trwa w czasie odtwarzania poprzedniego. Limit max_speech_s liczy się dla
+        całej odpowiedzi; fragment ponad limit nie jest mówiony, a napis dostaje `truncated`. Błąd mowy przerywa
+        odpowiedź; błąd odpowiedzi kończy mowę na fragmencie w toku (spec, sekcja 12, "Strumieniowanie")."""
+        started = time.monotonic()
+        rate = self._audio.playback_rate_hz
+        texts: asyncio.Queue[str | None] = asyncio.Queue()
+        ready: asyncio.Queue[tuple[bytes, int, bool, list[str]] | None] = asyncio.Queue(maxsize=2)
+        parts: list[Spoken] = []
+        said: list[str] = []
+        first_ms = [0.0]
+        stop = [False]  # limit mowy wyczerpany albo odpowiedź przerwana
+        shortened = [False]
+
+        async def synthesize() -> None:
+            left, first = self._audio.max_speech_s, True
+            try:
+                while (chunk := await texts.get()) is not None:
+                    if stop[0]:
+                        continue
+                    pcm, sentences, cut = await self._synthesize_limited(chunk, left, cut_first=first)
+                    if sentences:
+                        first = False
+                        left -= len(pcm) / 2 / rate
+                        await ready.put((pcm, sentences, cut, split_sentences(chunk)[:sentences]))
+                    if cut or not sentences:
+                        stop[0] = shortened[0] = True
+                        if not sentences:
+                            await ready.put((b"", 0, True, []))  # sam napis z `truncated`
+            finally:
+                await ready.put(None)
+
+        async def send() -> None:
+            async with self._say_lock:  # zdania tej odpowiedzi idą po kolei, bez innych komunikatów pomiędzy
+                while (item := await ready.get()) is not None:
+                    pcm, sentences, cut, texts_ = item
+                    if not sentences:
+                        if self._replying is not None:
+                            await self._replying(" ".join(said), True)
+                        continue
+                    said.extend(texts_)
+                    parts.append(await self._send_speech(pcm, sentences, cut, " ".join(said)))
+                    if not first_ms[0]:
+                        first_ms[0] = (time.monotonic() - started) * 1000
+
+        async def workers() -> None:
+            tasks = [asyncio.create_task(synthesize()), asyncio.create_task(send())]
+            try:
+                for done in asyncio.as_completed(tasks):
+                    await done  # pierwszy błąd przerywa obie części
+            finally:
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        task = asyncio.create_task(workers())
+
+        async def on_sentence(chunk: str) -> None:
+            if task.done():
+                task.result()  # błąd mowy przerywa generowanie odpowiedzi
+                return
+            if chunk.strip():
+                texts.put_nowait(chunk)
+
+        try:
+            reply = (await self._respond_stream(text, on_sentence)).strip()
+        except BaseException as e:
+            if isinstance(e, asyncio.CancelledError):
+                task.cancel()
+            else:
+                stop[0] = True  # fragment w toku kończy się, reszta przepada
+                while not texts.empty():
+                    texts.get_nowait()
+                texts.put_nowait(None)
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        texts.put_nowait(None)
+        await task
+        if not parts:
+            raise SpeechError("pusty tekst do wypowiedzenia")
+        total = Spoken(
+            parts[-1].audio_id, sum(p.packets for p in parts), sum(p.duration_s for p in parts),
+            sum(p.sentences for p in parts), shortened[0] or any(p.shortened for p in parts),
+        )
+        return reply, total, first_ms[0]
+
     # --- wyjście na ciało ---
 
     async def say(self, text: str) -> Spoken:
         """Syntezuje tekst (do max_speech_s), wysyła ramki kind=2 i zapowiada je akcją speak."""
         async with self._say_lock:
-            pcm, sentences, shortened = await self._synthesize_limited(text)
-            packets = await asyncio.to_thread(encode_speech, pcm, self._audio.playback_rate_hz, self._audio)
-            fitted = fit_body_buffer(packets, self._audio, self._limits())
-            if len(fitted) < len(packets):
-                log.warning("odpowiedź ucięta do %d z %d pakietów (bufor ciała)", len(fitted), len(packets))
-                shortened = True
-                pcm = pcm[: int(len(fitted) * self._audio.frame_ms / 1000 * self._audio.playback_rate_hz) * 2]
-            packets = fitted
-            if self._replying is not None:
-                spoken_text = " ".join(split_sentences(text)[:sentences])
-                await self._replying(spoken_text, shortened)
-            audio_id = self._allocate_audio_id()
-            for frame in playback_frames(audio_id, packets):
-                await self._send_frame(frame)
-            await self._announce(audio_id)
-            duration_s = len(pcm) / 2 / self._audio.playback_rate_hz
-            if self._audio.serialize_playback:
-                # Ciało ma jeden bufor odtwarzania: następne ramki dopiero, gdy to się skończy.
-                await self._sleep(duration_s)
-            return Spoken(audio_id, len(packets), duration_s, sentences, shortened)
+            pcm, sentences, shortened = await self._synthesize_limited(text, self._audio.max_speech_s)
+            if not sentences:
+                raise SpeechError("pusty tekst do wypowiedzenia")
+            return await self._send_speech(pcm, sentences, shortened, " ".join(split_sentences(text)[:sentences]))
 
-    async def _synthesize_limited(self, text: str) -> tuple[bytes, int, bool]:
+    async def _send_speech(self, pcm: bytes, sentences: int, shortened: bool, caption: str) -> Spoken:
+        """Koduje mowę, mieści ją w buforze ciała, wysyła napis, ramki i speak (pod `_say_lock`)."""
+        packets = await asyncio.to_thread(encode_speech, pcm, self._audio.playback_rate_hz, self._audio)
+        fitted = fit_body_buffer(packets, self._audio, self._limits())
+        if len(fitted) < len(packets):
+            log.warning("odpowiedź ucięta do %d z %d pakietów (bufor ciała)", len(fitted), len(packets))
+            shortened = True
+            pcm = pcm[: int(len(fitted) * self._audio.frame_ms / 1000 * self._audio.playback_rate_hz) * 2]
+        packets = fitted
+        if self._replying is not None:
+            await self._replying(caption, shortened)
+        audio_id = self._allocate_audio_id()
+        for frame in playback_frames(audio_id, packets):
+            await self._send_frame(frame)
+        await self._announce(audio_id)
+        duration_s = len(pcm) / 2 / self._audio.playback_rate_hz
+        if self._audio.serialize_playback:
+            # Ciało ma jeden bufor odtwarzania: następne ramki dopiero, gdy to się skończy (spec, sekcja 6).
+            await self._sleep(duration_s + self._audio.playback_gap_s)
+        return Spoken(audio_id, len(packets), duration_s, sentences, shortened)
+
+    async def _synthesize_limited(self, text: str, limit_s: float, *, cut_first: bool = True) -> tuple[bytes, int, bool]:
+        """Mowa ze zdań tekstu do `limit_s` sekund: (pcm, liczba zdań, skrócona). Pierwsze zdanie dłuższe
+        niż limit jest ucinane (`cut_first`) albo pomijane (dalsza część odpowiedzi: 0 zdań)."""
         rate = self._audio.playback_rate_hz
-        limit = int(self._audio.max_speech_s * rate)
+        limit = int(max(limit_s, 0.0) * rate)
         chunks: list[np.ndarray] = []
         total = 0
         shortened = False
         sentences = split_sentences(text)
         for index, sentence in enumerate(sentences):
+            if limit <= 0:
+                shortened = True
+                break
             speech = await self._tts.synthesize(sentence)
             samples = await asyncio.to_thread(
                 resample, np.frombuffer(speech.pcm, dtype=np.int16), speech.rate, rate
             )
-            if chunks and total + samples.size > limit:
+            if (chunks or not cut_first) and total + samples.size > limit:
                 shortened = True
                 log.warning("odpowiedź skrócona do %d z %d zdań (limit %.0f s)", index, len(sentences), self._audio.max_speech_s)
                 break
@@ -202,7 +313,7 @@ class VoicePipeline:
             chunks.append(samples)
             total += samples.size
         if not chunks:
-            raise SpeechError("pusty tekst do wypowiedzenia")
+            return b"", 0, shortened
         return np.concatenate(chunks).tobytes(), len(chunks), shortened
 
     def _allocate_audio_id(self) -> int:

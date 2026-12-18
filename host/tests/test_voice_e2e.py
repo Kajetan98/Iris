@@ -80,28 +80,28 @@ def test_voice_conversation_through_the_whole_stack(stack, tmp_path):
             await until(link_ok)
             assert (await http.get("/health")).json()["voice"] == "ready"
 
-            # 1. wypowiedź (ton 440 Hz w Opus) -> odpowiedź odtworzona na ciele
+            # 1. wypowiedź (ton 440 Hz w Opus) -> odpowiedź odtworzona na ciele zdanie po zdaniu
             sim.command("say 1500")
-            await until(lambda: len(sim.model.played_audio) == 1)
+            await until(lambda: len(sim.model.played_audio) == 2)
             pcm, rate = stack.stt.calls[0]
             assert rate == STT_RATE and abs(len(pcm) / 2 / rate - 1.5) < 0.06
             assert abs(dominant_hz(pcm) - 440) < 5  # STT dostał to, co wysłało ciało
             llm_turn = chat_requests(stack)[-1]["messages"][-1]["content"]
             assert llm_turn.endswith("[WYPOWIEDŹ UŻYTKOWNIKA]\nJak się masz") and "Tryb pracy:" in llm_turn
-            audio_id, packets = sim.model.played_audio[0]
-            played = decode_playback(packets)
-            assert audio_id == 1 and abs(dominant_hz(played) - TTS_HZ) < 5
-            assert abs(played.size / STT_RATE - 1.2) < 0.1  # dwa zdania po 0,6 s
-            assert sim.model.played[0][0] == 1
+            for expected_id, (audio_id, packets) in zip((1, 2), sim.model.played_audio):
+                played = decode_playback(packets)
+                assert audio_id == expected_id and abs(dominant_hz(played) - TTS_HZ) < 5
+                assert abs(played.size / STT_RATE - 0.6) < 0.1  # każde zdanie osobno, po 0,6 s
+            assert [p[0] for p in sim.model.played] == [1, 2]
 
             # 2. nagranie z pliku WAV (22,05 kHz, stereo) idzie tą samą drogą
             wav = tmp_path / "pytanie.wav"
             write_wav(wav, sine(300, 1.0, 22050), 22050, channels=2)
             sim.command(f"sayfile {wav}")
-            await until(lambda: len(sim.model.played_audio) == 2)
+            await until(lambda: len(sim.model.played_audio) == 4)
             pcm, _ = stack.stt.calls[1]
             assert abs(dominant_hz(pcm) - 300) < 5 and abs(len(pcm) / 2 / STT_RATE - 1.0) < 0.06
-            assert sim.model.played_audio[1][0] == 2
+            assert [a[0] for a in sim.model.played_audio[2:]] == [3, 4]
             assert [m["role"] for m in chat_requests(stack)[-1]["messages"]] == [
                 "system", "user", "assistant", "user",
             ]  # historia rozmowy obejmuje pierwszą turę
@@ -110,18 +110,18 @@ def test_voice_conversation_through_the_whole_stack(stack, tmp_path):
             stack.ollama["fail"] = True
             sim.command("say 1000")
             await until(lambda: sim.model.clips_played == ["error"])
-            assert len(sim.model.played_audio) == 2
+            assert len(sim.model.played_audio) == 4
             stack.ollama["fail"] = False
 
             # 4. po awarii wszystko działa dalej
             sim.command("say 1000")
-            await until(lambda: len(sim.model.played_audio) == 3)
+            await until(lambda: len(sim.model.played_audio) == 6)
 
             # 5. w bazie są akcje speak, ale nie ma treści rozmowy
             r = await http.get("/events", params=[("type", "action.sent"), ("type", "action.ack")])
             events = r.json()["events"]
             speaks = [e for e in events if e["type"] == "action.sent" and e["data"]["type"] == "speak"]
-            assert [e["data"]["body"]["audio_id"] for e in speaks] == [1, 2, 3]
+            assert [e["data"]["body"]["audio_id"] for e in speaks] == [1, 2, 3, 4, 5, 6]
             assert all(e["data"]["ok"] for e in events if e["type"] == "action.ack")
             everything = (await http.get("/events", params={"limit": 1000})).text
             assert "Jak się masz" not in everything and "Dziękuję" not in everything
