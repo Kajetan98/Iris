@@ -25,13 +25,16 @@ fail() {
   T=30 adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
   T=20 adb logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
   T=20 adb shell ps -A > "$out/ps.txt" 2>/dev/null || true
+  { echo "emulator: $( [ -n "$emu_pid" ] && kill -0 "$emu_pid" 2>/dev/null && echo działa || echo nie działa )"
+    T=10 adb devices 2>&1 | tail -n +2; sudo -n dmesg 2>/dev/null | grep -iE "qemu|emulator|oom|killed|segfault" | tail -n 5
+  } > "$out/host.txt" 2>&1 || true
   echo "$1"
   cat "$out/crash.log" 2>/dev/null || true
-  msg=$( (echo "$1 (${t} s)"; cat "$out/alive.txt" 2>/dev/null; grep -i iris "$out/ps.txt" 2>/dev/null | head -5
+  msg=$( (echo "$1 (${t} s)"; cat "$out/alive.txt" "$out/host.txt" 2>/dev/null; grep -i iris "$out/ps.txt" 2>/dev/null | head -5
     head -c 1500 "$out/am_start.txt" 2>/dev/null; head -c 6000 "$out/crash.log" 2>/dev/null
     grep -E "$pkg|AndroidRuntime|ActivityManager: (Process|Killing|Start proc)|DEBUG|libc|lowmemorykiller" \
       "$out/logcat.txt" 2>/dev/null | tail -n 40
-    tail -n 5 "$out/emulator.log" 2>/dev/null) |
+    tail -n 25 "$out/emulator.log" 2>/dev/null) |
     sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
   echo "::error title=emulator::$msg"
   [ -n "$emu_pid" ] && kill "$emu_pid" 2>/dev/null || true
@@ -82,6 +85,14 @@ for s in window_animation_scale transition_animation_scale animator_duration_sca
   adb shell settings put global "$s" 0
 done
 adb shell input keyevent 82 # odblokowanie ekranu
+
+# Próba kontrolna: aplikacja systemowa. Jeśli po niej adb przestaje odpowiadać, problem leży w emulatorze, nie w IRIS.
+adb shell am start -W -a android.settings.SETTINGS > /dev/null 2>&1 || true
+sleep 5
+[ -n "$(T=20 adb shell pidof com.android.settings 2>/dev/null | tr -d '\r' || true)" ] ||
+  fail "Emulator nie odpowiada po starcie aplikacji Ustawienia (próba kontrolna)."
+adb shell input keyevent 3 # ekran główny
+note "Próba kontrolna (Ustawienia) przeszła."
 
 T=300 adb install -r "$apk" > /dev/null
 adb logcat -c
