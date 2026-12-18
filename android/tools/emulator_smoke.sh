@@ -50,6 +50,9 @@ set -o pipefail
 accel=$("$sdk/emulator/emulator" -accel-check 2>&1 | tr '\n' ' ' | tail -c 300 || true)
 note "SDK gotowe. Przyspieszenie: $accel"
 
+# avdmanager i emulator szukają urządzeń w różnych katalogach domowych; wspólny katalog usuwa rozbieżność.
+export ANDROID_AVD_HOME="$out/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | timeout 120 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$image" > /dev/null
 "$sdk/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   -camera-back none -camera-front none < /dev/null > "$out/emulator.log" 2>&1 &
