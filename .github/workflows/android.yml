@@ -101,7 +101,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Próba w emulatorze (start i polecenie bez modelu)
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: bash tools/emulator_smoke.sh iris-debug.apk "$RUNNER_TEMP/smoke"
 
       - name: Logi próby w emulatorze

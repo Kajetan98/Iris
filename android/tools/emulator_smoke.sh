@@ -2,6 +2,7 @@
 # Próba APK w emulatorze Androida (CI, przed wydaniem): start aplikacji i polecenie wpisane w polu rozmowy
 # ("jakie mam przypomnienia" działa bez modelu, a przechodzi przez całą turę rozmowy). Kończy się błędem, gdy
 # proces aplikacji padnie albo odpowiedź nie pojawi się na ekranie. Wymaga Android SDK ($ANDROID_HOME) i KVM.
+# Każde polecenie ma limit czasu, a etapy trafiają do adnotacji (log przebiegu jest dostępny tylko w przeglądarce).
 # Użycie: tools/emulator_smoke.sh plik.apk katalog_na_logi
 set -euo pipefail
 
@@ -11,71 +12,85 @@ mkdir -p "$out"
 sdk="${ANDROID_HOME:?brak ANDROID_HOME}"
 image="system-images;android-34;google_apis;x86_64"
 pkg="pl.iris.app"
-adb="$sdk/platform-tools/adb"
+adb_bin="$sdk/platform-tools/adb"
+emu_pid=""
+
+adb() { timeout "${T:-60}" "$adb_bin" "$@"; } # adb bez limitu potrafi czekać bez końca na urządzenie offline
+
+note() { echo "::notice title=emulator::$1 (${SECONDS} s)"; }
 
 fail() {
   trap - ERR
-  "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
-  "$adb" logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
+  adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
+  adb logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
   echo "$1"
   cat "$out/crash.log" 2>/dev/null || true
-  # Adnotacja z początkiem wyjątku: log przebiegu jest dostępny tylko w przeglądarce.
-  msg=$( (echo "$1"; head -c 6000 "$out/crash.log" 2>/dev/null; tail -n 15 "$out/emulator.log" 2>/dev/null) |
+  msg=$( (echo "$1 (${SECONDS} s)"; head -c 6000 "$out/crash.log" 2>/dev/null; tail -n 15 "$out/emulator.log" 2>/dev/null) |
     sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
   echo "::error title=emulator::$msg"
+  [ -n "$emu_pid" ] && kill "$emu_pid" 2>/dev/null || true
   exit 1
 }
-trap 'fail "Polecenie w wierszu $LINENO zakończyło się błędem."' ERR
+trap 'fail "Polecenie w wierszu $LINENO zakończyło się błędem albo przekroczyło limit czasu."' ERR
 
-alive() { [ -n "$("$adb" shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ] && [ -z "$("$adb" logcat -d -b crash 2>/dev/null)" ]; }
+alive() { [ -n "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ] && [ -z "$(adb logcat -d -b crash 2>/dev/null)" ]; }
 
 screen() { # hierarchia widoku (dostępność) do pliku
-  "$adb" shell uiautomator dump /sdcard/ui.xml > /dev/null || fail "Nie udało się odczytać ekranu ($1)."
-  "$adb" shell cat /sdcard/ui.xml > "$out/$1.xml"
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null || fail "Nie udało się odczytać ekranu ($1)."
+  adb shell cat /sdcard/ui.xml > "$out/$1.xml"
 }
 
 # Licencje przyjmuje wcześniejszy krok CI; `yes` w potoku kończy się sygnałem SIGPIPE, więc bez pipefail.
 set +o pipefail
-yes 2> /dev/null | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > "$out/sdkmanager.log" 2>&1
+yes 2> /dev/null | timeout 900 "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" \
+  > "$out/sdkmanager.log" 2>&1
 set -o pipefail
 [ -x "$sdk/emulator/emulator" ] || fail "sdkmanager nie zainstalował emulatora."
 [ -d "$sdk/system-images/android-34/google_apis/x86_64" ] || fail "sdkmanager nie pobrał obrazu $image."
-echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$image" > /dev/null
-"$sdk/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
-  -camera-back none -camera-front none > "$out/emulator.log" 2>&1 &
+accel=$("$sdk/emulator/emulator" -accel-check 2>&1 | tr '\n' ' ' | tail -c 300 || true)
+note "SDK gotowe. Przyspieszenie: $accel"
 
-timeout 600 "$adb" wait-for-device || fail "Emulator nie połączył się z adb w 10 minut."
+echo no | timeout 120 "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$image" > /dev/null
+"$sdk/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+  -camera-back none -camera-front none < /dev/null > "$out/emulator.log" 2>&1 &
+emu_pid=$!
+
+booted=""
 for _ in $(seq 1 120); do
-  [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
+  kill -0 "$emu_pid" 2>/dev/null || fail "Proces emulatora zakończył się przed startem systemu."
+  if [ "$(T=10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then booted=1; break; fi
   sleep 5
 done
-[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = "1" ] || fail "Emulator nie wystartował."
+[ -n "$booted" ] || fail "Emulator nie wystartował w 10 minut."
+note "System w emulatorze wystartował."
 for s in window_animation_scale transition_animation_scale animator_duration_scale; do
-  "$adb" shell settings put global "$s" 0
+  adb shell settings put global "$s" 0
 done
-"$adb" shell input keyevent 82 # odblokowanie ekranu
+adb shell input keyevent 82 # odblokowanie ekranu
 
-"$adb" install -r "$apk" > /dev/null
-"$adb" logcat -c
-"$adb" logcat -b crash -c || true
+T=300 adb install -r "$apk" > /dev/null
+adb logcat -c
+adb logcat -b crash -c || true
+note "APK zainstalowany."
 
-"$adb" shell am start -W -n "$pkg/.MainActivity" > /dev/null
+adb shell am start -W -n "$pkg/.MainActivity" > /dev/null
 sleep 10
 alive || fail "Aplikacja zamknęła się po starcie."
+note "Aplikacja działa po starcie."
 
 # Pole "Albo napisz tutaj": środek jego obszaru z hierarchii widoku.
 screen start
 read -r x1 y1 x2 y2 <<< "$(grep -o '<node [^>]*class="android.widget.EditText"[^>]*>' "$out/start.xml" | head -1 |
   grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+' | tr '\n' ' ')"
 [ -n "${y2:-}" ] || fail "Na ekranie rozmowy nie ma pola tekstowego."
-"$adb" shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
+adb shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
 sleep 1
-"$adb" shell input text "jakie%smam%sprzypomnienia"
-"$adb" shell input keyevent 66 # Enter wysyła (ImeAction.Send)
+adb shell input text "jakie%smam%sprzypomnienia"
+adb shell input keyevent 66 # Enter wysyła (ImeAction.Send)
 sleep 6
 alive || fail "Aplikacja zamknęła się po poleceniu wpisanym w rozmowie."
 
 screen reply
 grep -q "Nie masz przypomnień" "$out/reply.xml" || fail "Brak odpowiedzi na polecenie \"jakie mam przypomnienia\"."
-echo "Aplikacja działa w emulatorze: start i polecenie bez modelu."
-"$adb" emu kill > /dev/null 2>&1 || true
+note "Aplikacja działa w emulatorze: start i polecenie bez modelu."
+adb emu kill > /dev/null 2>&1 || true
