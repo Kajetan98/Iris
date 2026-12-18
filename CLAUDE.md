@@ -17,7 +17,7 @@ Asystent głosowy po polsku. IRIS to osobny program na hoście (Python) z własn
 - STT: faster-whisper. TTS: Piper (polskie głosy), do zweryfikowania jakości. `piper-tts` ma licencję GPL-3.0-or-later: sprawdź zgodność przed dystrybucją hosta.
 - Pełny model `self` istnieje tylko na hoście. Wyjątek: aplikacja Android bez hosta ma tylko pamięć (graf pojęć, spec, sekcja 14).
 - Nazwy `body` i "ciało" w protokole są historyczne i oznaczają aktywne urządzenie. Zdarzenia z czujników nie uczą pamięci.
-- Android: Kotlin, Gradle (`android/`), moduł `core` (czysty Kotlin/JVM, testowany tutaj) i `app` (Android, budowany w CI). Mowa z systemu, model przez Claude API z telefonu (klucz wpisywany w aplikacji) albo lokalny model `.litertlm` przez LiteRT-LM (`android/app`, `LiteRtGenerator`; port `LocalGenerator` w `core`). Hasło wybudzające "Hej Iris" / "Irysku": Vosk offline (`WakeWordListener`, model polski pobierany na żądanie), przy otwartej aplikacji albo w tle (`ListenService`, usługa pierwszoplanowa z mikrofonem).
+- Android: Kotlin, Gradle (`android/`), moduł `core` (czysty Kotlin/JVM, testowany tutaj) i `app` (Android, budowany w CI). Mowa z systemu (odpowiedź zdanie po zdaniu), model przez Claude API albo API zgodne z OpenAI (DeepSeek, Kimi, inne; `OpenAiEngine`) z telefonu (klucze wpisywane w aplikacji, wyszukiwanie z kluczem Brave) albo lokalny model `.litertlm` przez LiteRT-LM (`android/app`, `LiteRtGenerator`; port `LocalGenerator` w `core`). Hasło wybudzające "Hej Iris" / "Irysku": Vosk offline (`WakeWordListener`, model polski pobierany na żądanie), przy otwartej aplikacji albo w tle (`ListenService`, usługa pierwszoplanowa z mikrofonem).
 
 ## Ograniczenia
 

@@ -25,10 +25,12 @@ from host.core.config import (
     DOMAIN_WORDS,
     MEMORY_DOMAINS,
     MEMORY_STOP_WORDS,
+    OPENAI_BASE_URLS,
     SENSITIVE_STEMS,
     Config,
     LLMConfig,
     MemoryConfig,
+    SearchConfig,
 )
 from host.store import Store
 from host.store.models import Concept, Link
@@ -350,6 +352,54 @@ def awareness() -> dict[str, Any]:
     }
 
 
+THINK_TEXTS = ["Zastanów się, ile to 17 razy 23", "iris, pomyśl dobrze: co wybrać?", "Irys pomyśl dokładnie",
+               "IRIS przemyśl to jeszcze raz", "rozważ dwie opcje", "  pomyśl dokładnie o tym", "Pomyśl", "Nie zastanów się",
+               "rozważny wybór", "przemyślenia", "ZASTANÓW SIĘ", "iris:rozważ", "Pomyśl dobrze."]
+SPLIT_PIECES = [
+    ["Dzień dob", "ry. To jest np. test ", "2.5 litra. Ile", " to?", "\n- lista", "\nKoniec"],
+    ["Jest 14. ", "Wow! Tak… ", "dalej"],
+    ["Bez kropki na końcu"],
+    ["", "  ", "\n\n"],
+    ["Zob. dr Nowak, ul. Polna. Tj. tak! Itd. ", "koniec?\t", "Nr 5. Ok"],
+    ["Pierwsze.Drugie. ", "Trzecie"],
+]
+SEARCH_BODIES = [
+    {"web": {"results": [
+        {"title": "Pogoda <strong>Kraków</strong>", "url": "https://www.pogoda.example.pl/krakow",
+         "description": "Jutro &amp; pojutrze: <b>słonecznie</b>,\n do 20 stopni."},
+        {"title": "", "url": "https://pusty.example"},
+        {"title": "Bez opisu", "url": "https://opis.example/a"},
+        "śmieć",
+        {"title": "Długi", "url": "http://dlugi.example:8080/x?y=1", "description": "ą" * 320},
+        {"title": "&quot;Cytat&quot; &#39;x&#39; &lt;tag&gt;", "url": "https://WWW.Duze.Example/", "description": " a  <i>b</i>\tc "},
+    ]}},
+    {},
+    {"web": {"results": "x"}},
+    [],
+]
+
+
+def brain() -> dict[str, Any]:
+    """Tryb myślenia, podział na zdania i wyniki wyszukiwania (spec, sekcja 12; ADR-0004)."""
+    from host.brain.assistant import SentenceSplitter, wants_thinking
+    from host.brain.search import format_results, parse_results
+
+    def split(pieces: list[str]) -> list[str]:
+        splitter = SentenceSplitter()
+        return [x for p in pieces for x in splitter.feed(p)] + splitter.flush()
+
+    search = []
+    for body in SEARCH_BODIES:
+        results = parse_results(body, 5)
+        search.append({"body": body, "limit": 5, "out": format_results(results)})
+    search.append({"body": SEARCH_BODIES[0], "limit": 1, "out": format_results(parse_results(SEARCH_BODIES[0], 1))})
+    return {
+        "thinking": [{"text": t, "out": wants_thinking(t)} for t in THINK_TEXTS],
+        "sentences": [{"pieces": p, "out": split(p)} for p in SPLIT_PIECES],
+        "search": search,
+    }
+
+
 def migration() -> dict[str, Any]:
     """Migracja faktów z wersji 3 do grafu prawdziwą ścieżką hosta (Store na bazie w wersji 3)."""
     import sqlite3
@@ -385,7 +435,10 @@ def defaults() -> dict[str, Any]:
                                                 "max_episodes")},
         "reminders": {"max_reminders": InitiativeConfig().max_reminders, "keep_days": InitiativeConfig().reminder_keep_days},
         "llm": {k: getattr(llm, k) for k in ("max_tokens", "timeout_s", "retries", "history_turns", "send_memory", "tools",
-                                             "max_tool_rounds", "effort", "thinking_headroom_tokens", "fallbacks")},
+                                             "max_tool_rounds", "effort", "thinking_headroom_tokens", "fallbacks", "thinking",
+                                             "thinking_effort", "thinking_extra_tokens", "thinking_timeout_s", "stream")},
+        "search": {k: getattr(SearchConfig(), k) for k in ("max_results", "timeout_s", "lang")},
+        "openai_base_urls": dict(OPENAI_BASE_URLS),
         "sensitive_words": SENSITIVE_STEMS,
         "domain_words": DOMAIN_WORDS,
         "stop_words": MEMORY_STOP_WORDS,
@@ -402,6 +455,7 @@ def render() -> str:
         "scenario": scenario(),
         "migration": migration(),
         "awareness": awareness(),
+        "brain": brain(),
     }
     return json.dumps(data, ensure_ascii=False, indent=1, sort_keys=False) + "\n"
 

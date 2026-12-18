@@ -9,6 +9,9 @@ enum class InferPolicy { LOCAL_ONLY, ALWAYS, NEVER }
 
 enum class SendMemory { ALWAYS, LOCAL_ONLY, NEVER }
 
+/** Tryb myślenia (spec, sekcja 12): na prośbę ("zastanów się ..."), przy każdym pytaniu albo nigdy. */
+enum class ThinkingMode { ON_REQUEST, ALWAYS, OFF }
+
 /** Rdzenie słów danych wrażliwych: z nimi pamięć nie uczy się sama (spec, sekcja 9). */
 val SENSITIVE_STEMS: List<String> = listOf(
     "zdrow", "chorob", "chory", "chora", "chorzy", "leki", "lekarstw", "lekarz",
@@ -87,9 +90,29 @@ data class LlmConfig(
     val effort: String = "low", // "off" pomija parametr
     val thinkingHeadroomTokens: Int = 2000,
     val fallbacks: Boolean = true,
+    val thinking: ThinkingMode = ThinkingMode.ON_REQUEST,
+    /** `effort` Claude w trybie myślenia. */
+    val thinkingEffort: String = "high",
+    /** Model rozumujący silników zgodnych z OpenAI w trybie myślenia; puste: ten sam model. */
+    val thinkingModel: String = "",
+    val thinkingExtraTokens: Int = 6000,
+    val thinkingTimeoutS: Double = 120.0,
+    /** Odpowiedź w trakcie generowania, mówiona zdanie po zdaniu (spec, sekcja 12, "Strumieniowanie"). */
+    val stream: Boolean = true,
 )
 
 const val DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+
+/** Wyszukiwanie w internecie dla modelu (spec, sekcja 12; Brave Search API); wartości jak `brain.search` na hoście. */
+data class SearchConfig(
+    val maxResults: Int = 5,
+    val timeoutS: Double = 10.0,
+    val lang: String = "pl",
+) {
+    init {
+        require(maxResults in 1..10) { "maxResults: 1-10" }
+    }
+}
 
 /** Przypomnienia (spec, sekcje 8 i 9); wartości jak `initiative` na hoście. */
 data class ReminderConfig(
@@ -102,4 +125,5 @@ data class CoreConfig(
     val memory: MemoryConfig = MemoryConfig(),
     val llm: LlmConfig = LlmConfig(),
     val reminders: ReminderConfig = ReminderConfig(),
+    val search: SearchConfig = SearchConfig(),
 )

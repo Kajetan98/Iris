@@ -35,15 +35,45 @@ class FakeSpeaker(override val available: Boolean = true) : Speaker {
     val spoken = mutableListOf<String>()
     var stopped = 0
     var done: (() -> Unit)? = null
+    val queue = ArrayDeque<() -> Unit>() // wywołania zwrotne zdań z kolejki, od najstarszego
 
     override fun speak(text: String, onDone: () -> Unit) {
         spoken += text
         done = onDone
     }
 
+    override fun enqueue(text: String, onDone: () -> Unit) {
+        spoken += text
+        done = onDone
+        queue.addLast(onDone)
+    }
+
+    /** Koniec czytania najstarszego zdania z kolejki. */
+    fun finishOne() = queue.removeFirst().invoke()
+
     override fun stop() {
         stopped++
+        queue.clear()
     }
+}
+
+/** Rozmowa podająca odpowiedź zdaniami; [gate] wstrzymuje turę po [pauseAfter] zdaniach (np. runda narzędzi). */
+class StreamingConversation(private val sentences: List<String>, private val pauseAfter: Int = Int.MAX_VALUE) : Conversation {
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    override suspend fun say(text: String): ChatReply = error("tylko ze zdaniami")
+
+    override suspend fun say(text: String, onSentence: suspend (String) -> Unit): ChatReply {
+        sentences.forEachIndexed { i, s ->
+            if (i == pauseAfter) gate.await()
+            onSentence(s)
+        }
+        return ChatReply(sentences.joinToString(" "), false, "m", Usage(1, 1))
+    }
+
+    override suspend fun memory(): MemoryView = MemoryView(java.time.Instant.EPOCH, emptyList(), emptyList(), 0)
+
+    override suspend fun forget(key: String): Boolean = false
 }
 
 class FakeConversation(private val replies: MutableList<Any>) : Conversation {
@@ -249,6 +279,45 @@ class ControllerTest {
         r.controller.shutdown()
         assertEquals(1, r.speaker.stopped)
         assertEquals(1, r.recognizer.cancelled)
+    }
+
+    @Test
+    fun `sentences grow the caption and are spoken in a queue`() = runTest {
+        val conversation = StreamingConversation(listOf("Sprawdzam.", "Jutro słońce.", "Do 20 stopni."), pauseAfter = 1)
+        val speaker = FakeSpeaker()
+        val c = IrisController(conversation, FakeRecognizer(), speaker, this, ready = true)
+        c.submit("Jaka pogoda?")
+        advanceUntilIdle()
+        assertEquals(Phase.SPEAKING, c.state.value.phase)
+        assertEquals("Sprawdzam.", c.state.value.turns.last().reply)
+        speaker.finishOne() // kolejka pusta, a tura trwa: z powrotem "Przygotowuję odpowiedź"
+        assertEquals(Phase.THINKING, c.state.value.phase)
+        conversation.gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(Phase.SPEAKING, c.state.value.phase)
+        assertEquals("Sprawdzam. Jutro słońce. Do 20 stopni.", c.state.value.turns.last().reply)
+        assertEquals(listOf("Sprawdzam.", "Jutro słońce.", "Do 20 stopni."), speaker.spoken)
+        speaker.finishOne()
+        assertEquals(Phase.SPEAKING, c.state.value.phase)
+        speaker.finishOne()
+        assertEquals(Phase.IDLE, c.state.value.phase)
+    }
+
+    @Test
+    fun `tapping during a streamed answer stops the voice but keeps the captions`() = runTest {
+        val conversation = StreamingConversation(listOf("Raz.", "Dwa.", "Trzy."), pauseAfter = 1)
+        val speaker = FakeSpeaker()
+        val c = IrisController(conversation, FakeRecognizer(), speaker, this, ready = true)
+        c.submit("Policz")
+        advanceUntilIdle()
+        c.onTalk()
+        assertEquals(Phase.IDLE, c.state.value.phase)
+        assertEquals(1, speaker.stopped)
+        conversation.gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("Raz."), speaker.spoken) // dalsze zdania tylko w napisach
+        assertEquals("Raz. Dwa. Trzy.", c.state.value.turns.last().reply)
+        assertEquals(Phase.IDLE, c.state.value.phase)
     }
 
     @Test

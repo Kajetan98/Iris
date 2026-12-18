@@ -106,6 +106,16 @@ class VectorsTest {
         assertEquals(l.str("effort"), llm.effort)
         assertEquals(l.getValue("thinking_headroom_tokens").jsonPrimitive.int, llm.thinkingHeadroomTokens)
         assertEquals(l.getValue("fallbacks").jsonPrimitive.boolean, llm.fallbacks)
+        assertEquals(l.str("thinking"), llm.thinking.name.lowercase())
+        assertEquals(l.str("thinking_effort"), llm.thinkingEffort)
+        assertEquals(l.getValue("thinking_extra_tokens").jsonPrimitive.int, llm.thinkingExtraTokens)
+        assertEquals(l.getValue("thinking_timeout_s").jsonPrimitive.double, llm.thinkingTimeoutS)
+        assertEquals(l.getValue("stream").jsonPrimitive.boolean, llm.stream)
+        val search = d.obj("search")
+        assertEquals(search.getValue("max_results").jsonPrimitive.int, SearchConfig().maxResults)
+        assertEquals(search.getValue("timeout_s").jsonPrimitive.double, SearchConfig().timeoutS)
+        assertEquals(search.str("lang"), SearchConfig().lang)
+        assertEquals(d.obj("openai_base_urls").mapValues { it.value.jsonPrimitive.content }, OPENAI_BASE_URLS)
         assertEquals(d.getValue("sensitive_words").strings(), SENSITIVE_STEMS)
         assertEquals(d.getValue("stop_words").strings(), MEMORY_STOP_WORDS)
         assertEquals(d.obj("domain_words").mapValues { it.value.strings() }, DOMAIN_WORDS)
@@ -114,6 +124,24 @@ class VectorsTest {
             d.getValue("domains").objs().map { MemoryDomain(it.str("id"), it.str("name"), it.str("info"), it.getValue("rgb").jsonArray.map { v -> v.jsonPrimitive.int }) },
             MEMORY_DOMAINS,
         )
+    }
+
+    @Test
+    fun `thinking phrases, sentence splitting and search results equal the host`() {
+        val b = root.obj("brain")
+        for (case in b.getValue("thinking").objs()) {
+            assertEquals(case.getValue("out").jsonPrimitive.boolean, wantsThinking(case.str("text")), case.str("text"))
+        }
+        for (case in b.getValue("sentences").objs()) {
+            val splitter = SentenceSplitter()
+            val pieces = case.getValue("pieces").strings()
+            val out = pieces.flatMap { splitter.feed(it) } + splitter.flush()
+            assertEquals(case.getValue("out").strings(), out, pieces.toString())
+        }
+        for (case in b.getValue("search").objs()) {
+            val results = parseResults(case.getValue("body"), case.getValue("limit").jsonPrimitive.int)
+            assertEquals(case.str("out"), formatResults(results))
+        }
     }
 
     @Test

@@ -185,7 +185,8 @@ class AwarenessKeeper(
         )
     }
 
-    fun tools(memoryTools: TurnTools?): TurnBox = TurnBox(this, memory, memoryTools)
+    fun tools(memoryTools: TurnTools?, search: WebSearch? = null): TurnBox =
+        TurnBox(this, memory, memoryTools, search, config.memory.sensitiveWords)
 
     companion object {
         const val MAX_HISTORY = 5
@@ -193,18 +194,23 @@ class AwarenessKeeper(
     }
 }
 
-/** Narzędzia jednej tury: pamięć ([TurnTools]) oraz stan, rozmowy i przypomnienia ([ToolBox]). */
+/** Narzędzia jednej tury: pamięć ([TurnTools]), stan, rozmowy, przypomnienia i wyszukiwanie ([ToolBox]). */
 class TurnBox(
     private val awareness: AwarenessKeeper,
     private val memory: MemoryKeeper,
     private val memoryTools: TurnTools?,
+    private val search: WebSearch? = null,
+    private val sensitiveWords: List<String> = SENSITIVE_STEMS,
 ) : ToolBox {
     val recalled: List<String> get() = memoryTools?.recalled.orEmpty()
 
     override fun specs(remote: Boolean): List<ToolSpec> {
         val out = memoryTools?.specs(remote).orEmpty().toMutableList()
         if (memoryTools != null && memory.allowedFor(remote)) out += HISTORY_TOOL // zawiera pojęcia, jak iris_recall
-        return out + STATUS_TOOL + REMIND_TOOL
+        out += STATUS_TOOL
+        out += REMIND_TOOL
+        if (search != null) out += WEB_SEARCH_TOOL
+        return out
     }
 
     override suspend fun call(call: ToolCall): ToolResult = when (call.name) {
@@ -222,7 +228,25 @@ class TurnBox(
             val (text, error) = awareness.remindTool(call.arguments.stringArg("text"), call.arguments.stringArg("when"))
             ToolResult(call.id, call.name, text, isError = error)
         }
+        WEB_SEARCH_TOOL.name -> {
+            val (text, error) = webSearch(call.arguments.stringArg("query"))
+            ToolResult(call.id, call.name, text, isError = error)
+        }
         else -> memoryTools?.call(call) ?: ToolResult(call.id, call.name, "Nieznane narzędzie: ${call.name}.", isError = true)
+    }
+
+    /** Wyszukiwanie dla modelu (spec, sekcja 12): bez danych wrażliwych w zapytaniu; zapytanie i wyniki nie trafiają do logów. */
+    private suspend fun webSearch(query: String?): Pair<String, Boolean> {
+        val engine = search ?: return "Wyszukiwanie jest wyłączone." to true
+        if (query == null || pyStrip(query).isEmpty() || cpLength(query) > MAX_SEARCH_QUERY) {
+            return "Argument query musi być niepustym tekstem (do $MAX_SEARCH_QUERY znaków)." to true
+        }
+        if (isSensitiveText(query, sensitiveWords)) return SEARCH_SENSITIVE to true
+        return try {
+            formatResults(engine.search(pyStrip(query))) to false
+        } catch (e: SearchException) {
+            "Wyszukiwanie nie działa (${e.message})." to true
+        }
     }
 
     override suspend fun context(text: String, remote: Boolean): List<String> = memoryTools?.context(text, remote).orEmpty()

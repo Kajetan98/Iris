@@ -16,6 +16,12 @@ internal fun isPySpace(cp: Int): Boolean = when (cp) {
 internal const val PY_WS_CLASS =
     "[\\u0009-\\u000D\\u001C-\\u001F\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]"
 
+/** Klasa [PY_WS_CLASS] bez nawiasów, do wstawienia w inną klasę znaków. */
+internal val PY_WS_INNER: String = PY_WS_CLASS.substring(1, PY_WS_CLASS.length - 1)
+
+/** Podział jak `str.split()` Pythona (po ciągach białych znaków). */
+internal val PY_WS_REGEX = Regex("$PY_WS_CLASS+")
+
 /** Znak słowa jak w `\w` Pythona: litera, cyfra lub inny znak liczbowy Unicode albo `_`. */
 internal fun isWordCp(cp: Int): Boolean = cp == '_'.code || when (Character.getType(cp).toByte()) {
     Character.UPPERCASE_LETTER, Character.LOWERCASE_LETTER, Character.TITLECASE_LETTER,

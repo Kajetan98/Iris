@@ -1,23 +1,44 @@
 package pl.iris.core
 
-/** Silnik z gotowymi odpowiedziami; zapisuje wywołania i oferowane narzędzia. */
+/**
+ * Silnik z gotowymi odpowiedziami; zapisuje wywołania, oferowane narzędzia i tryb myślenia. Z [supportsStream] oddaje tekst
+ * odpowiedzi przez `onText` kawałkami po [piece] znaków.
+ */
 class ScriptedEngine(
     replies: List<Any> = listOf("Dobrze."),
     override val remote: Boolean = false,
     override val supportsTools: Boolean = false,
+    override val supportsStream: Boolean = false,
+    override val supportsThinking: Boolean = false,
+    private val piece: Int = 7,
 ) : LlmEngine {
     private val replies = replies.toMutableList()
     val calls = mutableListOf<Triple<String, List<Message>, Int>>()
     val offered = mutableListOf<List<String>>() // nazwy narzędzi przy każdym zapytaniu (puste przy zakazie wywołań)
+    val thinking = mutableListOf<Boolean>()
+    val streamed = mutableListOf<Boolean>()
 
-    override suspend fun complete(system: String, messages: List<Message>, maxTokens: Int, tools: List<ToolSpec>, allowCalls: Boolean): LlmReply {
+    override suspend fun complete(system: String, messages: List<Message>, maxTokens: Int, tools: List<ToolSpec>, allowCalls: Boolean): LlmReply =
+        complete(system, messages, maxTokens, tools, allowCalls, false, null)
+
+    override suspend fun complete(system: String, messages: List<Message>, maxTokens: Int): LlmReply =
+        complete(system, messages, maxTokens, emptyList(), true, false, null)
+
+    override suspend fun complete(
+        system: String,
+        messages: List<Message>,
+        maxTokens: Int,
+        tools: List<ToolSpec>,
+        allowCalls: Boolean,
+        thinking: Boolean,
+        onText: (suspend (String) -> Unit)?,
+    ): LlmReply {
         offered += if (allowCalls) tools.map { it.name } else emptyList()
-        return next(system, messages, maxTokens)
-    }
-
-    override suspend fun complete(system: String, messages: List<Message>, maxTokens: Int): LlmReply {
-        offered += emptyList<String>()
-        return next(system, messages, maxTokens)
+        this.thinking += thinking
+        streamed += onText != null
+        val reply = next(system, messages, maxTokens)
+        if (onText != null) reply.text.chunked(piece).forEach { onText(it) }
+        return reply
     }
 
     private fun next(system: String, messages: List<Message>, maxTokens: Int): LlmReply {

@@ -117,4 +117,46 @@ class SettingsTest {
         assertEquals("m.litertlm", reply.model)
         assertTrue("- burka (siła" in gen.last, gen.last) // silnik lokalny bez narzędzi: pojęcia w bloku kontekstu
     }
+
+    @Test
+    fun `openai compatible engines need a key, a model and an https address`() {
+        val deepseek = ProviderSettings(apiKey = "sk", model = "deepseek-chat")
+        assertTrue(Settings(engine = EngineKind.DEEPSEEK, providers = mapOf(EngineKind.DEEPSEEK to deepseek)).ready)
+        assertFalse(Settings(engine = EngineKind.DEEPSEEK, providers = mapOf(EngineKind.DEEPSEEK to deepseek.copy(model = " "))).ready)
+        assertFalse(Settings(engine = EngineKind.KIMI, providers = mapOf(EngineKind.DEEPSEEK to deepseek)).ready) // klucz innego dostawcy
+        val other = ProviderSettings(apiKey = "k", model = "m", baseUrl = "http://serwer.example/v1")
+        assertFalse(Settings(engine = EngineKind.OPENAI, providers = mapOf(EngineKind.OPENAI to other)).ready)
+        assertTrue(Settings(engine = EngineKind.OPENAI, providers = mapOf(EngineKind.OPENAI to other.copy(baseUrl = " https://serwer.example/v1 "))).ready)
+        val config = Settings(
+            engine = EngineKind.DEEPSEEK,
+            providers = mapOf(EngineKind.DEEPSEEK to deepseek.copy(thinkingModel = " deepseek-reasoner ")),
+            thinkingAlways = true,
+        ).toCoreConfig().llm
+        assertEquals("deepseek-chat", config.model)
+        assertEquals("deepseek-reasoner", config.thinkingModel)
+        assertEquals(ThinkingMode.ALWAYS, config.thinking)
+        assertEquals(ThinkingMode.ON_REQUEST, Settings().toCoreConfig().llm.thinking)
+        assertEquals("", Settings(providers = mapOf(EngineKind.CLAUDE to ProviderSettings(thinkingModel = "x"))).toCoreConfig().llm.thinkingModel)
+    }
+
+    @Test
+    fun `the chosen provider gets the turn and search is offered with a brave key`() = runTest {
+        val transport = FakeTransport(listOf(HttpResponse(200, """{"model":"kimi-k2","choices":[{"message":{"content":"Dzień dobry."},"finish_reason":"stop"}]}""")))
+        val http = object : HttpGet {
+            override suspend fun get(url: String, timeoutMs: Long): HttpResponse = HttpResponse(500, "")
+        }
+        val kimi = ProviderSettings(apiKey = "sk-kimi", model = "kimi-k2")
+        val settings = Settings(engine = EngineKind.KIMI, providers = mapOf(EngineKind.KIMI to kimi))
+        val host = ConversationHost(InMemoryMemoryStore(), ManualClock(), transport, this, initial = settings, http = http)
+        assertEquals("Dzień dobry.", host.say("Cześć").text)
+        val first = transport.requests.single()
+        assertEquals("https://api.moonshot.ai/v1/chat/completions", first.url)
+        assertEquals("Bearer sk-kimi", first.headers["authorization"])
+        fun tools(body: String) = Json.parseToJsonElement(body).jsonObject.getValue("tools").jsonArray
+            .map { it.jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content }
+        assertFalse("iris_web_search" in tools(first.body))
+        host.update(settings.copy(braveKey = "brave"))
+        host.say("Co grają w kinie?")
+        assertTrue("iris_web_search" in tools(transport.requests.last().body))
+    }
 }

@@ -7,7 +7,40 @@ import kotlinx.coroutines.CoroutineScope
  * Ustawienia aplikacji (docs/spec.md, sekcja 14). Pamięć w rozmowie i uczenie się z modelu są domyślnie
  * wyłączone: przy silniku Claude ich włączenie oznacza, że pojęcia i wypowiedzi trafiają do Anthropic.
  */
-enum class EngineKind { CLAUDE, LOCAL }
+enum class EngineKind {
+    CLAUDE,
+    LOCAL,
+    DEEPSEEK,
+    KIMI,
+
+    /** Inny dostawca z API zgodnym z OpenAI (adres w ustawieniach). */
+    OPENAI,
+    ;
+
+    /** Silnik zgodny z OpenAI (ADR-0004): klucz, model i opcjonalny model do myślenia w [ProviderSettings]. */
+    val openAi: Boolean get() = this == DEEPSEEK || this == KIMI || this == OPENAI
+
+    /** Nazwa dostawcy w komunikatach i raporcie stanu. */
+    val label: String
+        get() = when (this) {
+            CLAUDE -> "Claude"
+            LOCAL -> "model na telefonie"
+            DEEPSEEK -> "DeepSeek"
+            KIMI -> "Kimi"
+            OPENAI -> "zgodne z OpenAI"
+        }
+}
+
+/** Ustawienia dostawcy zgodnego z OpenAI; klucz zapisany zaszyfrowany, osobno dla każdego dostawcy (spec, sekcja 14). */
+data class ProviderSettings(
+    val apiKey: String = "",
+    /** Nazwa modelu, wymagana (np. z dokumentacji dostawcy). */
+    val model: String = "",
+    /** Model rozumujący dla trybu myślenia; puste: ten sam model. */
+    val thinkingModel: String = "",
+    /** Adres API, tylko dla [EngineKind.OPENAI] (`https://...`). */
+    val baseUrl: String = "",
+)
 
 data class Settings(
     /** Claude API (zdalny) albo model na telefonie (lokalny, bez klucza i opłat). */
@@ -29,18 +62,45 @@ data class Settings(
     val wakeWord: Boolean = false,
     /** Nasłuch hasła także w tle i przy wyłączonym ekranie (usługa pierwszoplanowa ze stałym powiadomieniem). */
     val wakeBackground: Boolean = false,
+    /** DeepSeek, Kimi i inny dostawca zgodny z OpenAI. */
+    val providers: Map<EngineKind, ProviderSettings> = emptyMap(),
+    /** Tryb myślenia przy każdym pytaniu (`thinking = always`), inaczej tylko na prośbę ("zastanów się ..."). */
+    val thinkingAlways: Boolean = false,
+    /** Klucz Brave Search API; pusty: wyszukiwanie wyłączone. */
+    val braveKey: String = "",
 ) {
     val hasKey: Boolean get() = apiKey.isNotBlank()
 
-    /** Jest czym rozmawiać: klucz dla Claude albo wybrany plik modelu dla silnika lokalnego. */
-    val ready: Boolean get() = if (engine == EngineKind.LOCAL) localModel.isNotBlank() else hasKey
+    fun provider(kind: EngineKind): ProviderSettings = providers[kind] ?: ProviderSettings()
+
+    /** Adres API wybranego dostawcy zgodnego z OpenAI; pusty, gdy brak albo nie zaczyna się od `https://`. */
+    fun baseUrl(kind: EngineKind): String = when (kind) {
+        EngineKind.DEEPSEEK -> OPENAI_BASE_URLS.getValue("deepseek")
+        EngineKind.KIMI -> OPENAI_BASE_URLS.getValue("kimi")
+        EngineKind.OPENAI -> provider(kind).baseUrl.trim().takeIf { it.startsWith("https://") && it.length > "https://".length }.orEmpty()
+        else -> ""
+    }
+
+    /** Jest czym rozmawiać: klucz dla Claude, plik modelu dla silnika lokalnego, klucz, model i adres dla zgodnych z OpenAI. */
+    val ready: Boolean
+        get() = when (engine) {
+            EngineKind.LOCAL -> localModel.isNotBlank()
+            EngineKind.CLAUDE -> hasKey
+            else -> provider(engine).let { it.apiKey.isNotBlank() && it.model.isNotBlank() } && baseUrl(engine).isNotEmpty()
+        }
 }
 
 fun Settings.toCoreConfig(): CoreConfig = CoreConfig(
     memory = MemoryConfig(infer = if (learn) InferPolicy.ALWAYS else InferPolicy.NEVER),
     llm = LlmConfig(
-        model = if (engine == EngineKind.LOCAL) localModel.trim() else model.trim().ifEmpty { DEFAULT_CLAUDE_MODEL },
+        model = when {
+            engine == EngineKind.LOCAL -> localModel.trim()
+            engine.openAi -> provider(engine).model.trim()
+            else -> model.trim().ifEmpty { DEFAULT_CLAUDE_MODEL }
+        },
         sendMemory = if (useMemory) SendMemory.ALWAYS else SendMemory.NEVER,
+        thinking = if (thinkingAlways) ThinkingMode.ALWAYS else ThinkingMode.ON_REQUEST,
+        thinkingModel = if (engine.openAi) provider(engine).thinkingModel.trim() else "",
     ),
 )
 
@@ -66,6 +126,8 @@ class ConversationHost(
     private val journal: JournalStore = InMemoryJournalStore(),
     private val scheduler: ReminderScheduler? = null,
     private val app: () -> AppInfo = { AppInfo() },
+    /** GET z nagłówkami dla wyszukiwarki; bez niego wyszukiwanie jest wyłączone. */
+    private val http: HttpGet? = null,
 ) : Conversation {
     // Uruchomienie aplikacji: proces tworzy jedną rozmowę na cały czas działania (raport stanu, spec, sekcja 14).
     private val startedMono = clock.monotonic()
@@ -84,21 +146,28 @@ class ConversationHost(
 
     private fun build(settings: Settings): Chat {
         val config = settings.toCoreConfig()
+        val kind = settings.engine
         val engine: LlmEngine? = when {
-            settings.engine == EngineKind.LOCAL -> if (settings.ready && local != null) LocalEngine(local, settings.localModel.trim()) else null
-            settings.hasKey -> ClaudeEngine({ settings.apiKey }, config.llm, transport, workspaceId = settings.workspaceId)
-            else -> null
+            !settings.ready -> null
+            kind == EngineKind.LOCAL -> local?.let { LocalEngine(it, settings.localModel.trim()) }
+            kind == EngineKind.CLAUDE -> ClaudeEngine({ settings.apiKey }, config.llm, transport, workspaceId = settings.workspaceId)
+            else -> OpenAiEngine({ settings.provider(kind).apiKey }, config.llm, transport, settings.baseUrl(kind), kind.label)
         }
         val assistant = engine?.let { Assistant(it, config.llm) }
         val llm = when {
             engine == null -> "brak (polecenia pamięci i przypomnień działają bez modelu)"
-            settings.engine == EngineKind.LOCAL -> "model na telefonie ${settings.localModel.trim()}, lokalny"
-            else -> "Claude, model ${config.llm.model}, zdalny"
+            kind == EngineKind.LOCAL -> "model na telefonie ${settings.localModel.trim()}, lokalny"
+            kind == EngineKind.OPENAI -> "API zgodne z OpenAI, model ${config.llm.model}, zdalny"
+            else -> "${kind.label}, model ${config.llm.model}, zdalny"
         }
-        return Chat(config, clock, store, assistant, scope, zone, journal, scheduler, StatusContext(startedMono, starts, llm, app))
+        // Wyszukiwanie tylko z kluczem Brave; model dostaje je jako narzędzie, więc silnik lokalny go nie używa.
+        val search = if (settings.braveKey.isNotBlank() && http != null) BraveSearch({ settings.braveKey }, config.search, http) else null
+        return Chat(config, clock, store, assistant, scope, zone, journal, scheduler, StatusContext(startedMono, starts, llm, app), search)
     }
 
     override suspend fun say(text: String): ChatReply = chat.say(text)
+
+    override suspend fun say(text: String, onSentence: suspend (String) -> Unit): ChatReply = chat.say(text, onSentence)
 
     override suspend fun memory(): MemoryView = chat.memory()
 

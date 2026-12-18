@@ -13,6 +13,13 @@ import kotlinx.coroutines.sync.withLock
 interface Conversation {
     suspend fun say(text: String): ChatReply
 
+    /**
+     * Tura z odpowiedzią podawaną fragmentami w kolejności mówienia (spec, sekcje 12 i 14): zaległe przypomnienia,
+     * potem zdania modelu w trakcie generowania; odpowiedź bez modelu w całości. Domyślnie cała odpowiedź naraz.
+     */
+    suspend fun say(text: String, onSentence: suspend (String) -> Unit): ChatReply =
+        say(text).also { if (it.text.isNotBlank()) onSentence(it.text) }
+
     suspend fun memory(): MemoryView
 
     suspend fun forget(key: String): Boolean
@@ -52,6 +59,7 @@ class Chat(
     journal: JournalStore = InMemoryJournalStore(),
     scheduler: ReminderScheduler? = null,
     status: StatusContext = StatusContext(),
+    private val search: WebSearch? = null,
 ) : Conversation {
     private val memory = MemoryKeeper(config.memory, config.llm, clock, store)
     private val awareness = AwarenessKeeper(config, clock, zone, journal, store, memory, scheduler, status)
@@ -63,21 +71,32 @@ class Chat(
         memory.onCleared = awareness::onCleared
     }
 
-    override suspend fun say(text: String): ChatReply {
+    override suspend fun say(text: String): ChatReply = turn(text, null)
+
+    override suspend fun say(text: String, onSentence: suspend (String) -> Unit): ChatReply = turn(text, onSentence)
+
+    private suspend fun turn(text: String, onSentence: (suspend (String) -> Unit)?): ChatReply {
         val utterance = pyStrip(text)
         require(utterance.isNotEmpty()) { "pusta wypowiedź" }
-        lock.withLock {
+        val local = lock.withLock {
             awareness.noteTurn()
             memory.maybePrune() // przy pierwszej turze i co memory.pruneEveryS
             val local = memory.answer(utterance) ?: memory.command(utterance, withFeedback = false)
                 ?: awareness.command(utterance) ?: memory.feedback(utterance)
-            if (local != null) return ChatReply(withLate(local), false, null, Usage(0, 0))
+            local?.let { ChatReply(withLate(it), false, null, Usage(0, 0)) }
         }
-        val engine = assistant ?: throw ChatDisabled()
+        if (local != null) {
+            onSentence?.invoke(local.text)
+            return local
+        }
+        val engine = assistant ?: throw ChatDisabled() // przed zaległymi przypomnieniami: zostają na później
         val reply = lock.withLock {
-            val tools = awareness.tools(if (memory.enabled) memory.tools() else null)
+            val tools = awareness.tools(if (memory.enabled) memory.tools() else null, search)
+            // Przy odpowiedzi zdanie po zdaniu zaległe przypomnienia idą pierwsze (spec, sekcja 8).
+            val late = if (onSentence != null) awareness.latePrefix() else ""
+            if (late.isNotEmpty()) onSentence?.invoke(late)
             val answer = try {
-                engine.ask(utterance, LocalDateTime.ofInstant(clock.now(), zone), tools)
+                engine.ask(utterance, LocalDateTime.ofInstant(clock.now(), zone), tools, onSentence)
             } catch (e: LlmRefusal) {
                 throw ChatError(ChatErrorKind.REFUSED, e.message.orEmpty())
             } catch (e: LlmUnavailable) {
@@ -89,7 +108,8 @@ class Chat(
             }
             // Pochwała lub krytyka dotyczy pojęć przypomnianych do tej odpowiedzi (spec, sekcja 9).
             memory.noteRecalled(tools.recalled)
-            ChatReply(withLate(answer.text), answer.truncated, answer.model, answer.usage)
+            val full = if (onSentence == null) withLate(answer.text) else if (late.isEmpty()) answer.text else "$late ${answer.text}"
+            ChatReply(full, answer.truncated, answer.model, answer.usage)
         }
         if (memory.learnable(utterance)) {
             val job = scope.launch { learnFrom(engine.engine, utterance) }

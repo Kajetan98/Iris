@@ -25,6 +25,10 @@ sealed interface UpdateCheck {
 interface HttpGet {
     /** Rzuca [TransportException] przy braku połączenia lub przekroczeniu [timeoutMs]. */
     suspend fun get(url: String, timeoutMs: Long): HttpResponse
+
+    /** GET z nagłówkami (np. klucz wyszukiwarki); transport bez tej możliwości odrzuca nagłówki. */
+    suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): HttpResponse =
+        if (headers.isEmpty()) get(url, timeoutMs) else throw TransportException("transport bez nagłówków")
 }
 
 private val SHA256 = Regex("[0-9a-fA-F]{64}")
