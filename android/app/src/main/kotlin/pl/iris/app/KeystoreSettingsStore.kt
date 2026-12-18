@@ -11,12 +11,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import pl.iris.core.DEFAULT_CLAUDE_MODEL
 import pl.iris.core.EngineKind
+import pl.iris.core.ProviderSettings
 import pl.iris.core.Settings
 import pl.iris.core.SettingsStore
 
 /**
- * Ustawienia w SharedPreferences (pamięć prywatna aplikacji). Klucz API jest zaszyfrowany AES-GCM kluczem z
- * Android Keystore i nie opuszcza telefonu poza żądaniami do Claude API (spec, sekcja 14).
+ * Ustawienia w SharedPreferences (pamięć prywatna aplikacji). Klucze API (Claude, dostawcy zgodni z OpenAI, Brave Search)
+ * są zaszyfrowane AES-GCM kluczem z Android Keystore i nie opuszczają telefonu poza żądaniami do swojej usługi
+ * (spec, sekcja 14).
  */
 class KeystoreSettingsStore(context: Context) : SettingsStore {
     private val prefs = context.applicationContext.getSharedPreferences("iris_settings", Context.MODE_PRIVATE)
@@ -33,6 +35,17 @@ class KeystoreSettingsStore(context: Context) : SettingsStore {
         checkUpdates = prefs.getBoolean(KEY_CHECK_UPDATES, true),
         wakeWord = prefs.getBoolean(KEY_WAKE, false),
         wakeBackground = prefs.getBoolean(KEY_WAKE_BG, false),
+        providers = PROVIDERS.associateWith { kind ->
+            val p = prefix(kind)
+            ProviderSettings(
+                apiKey = prefs.getString("${p}key_enc", null)?.let(::decrypt).orEmpty(),
+                model = prefs.getString("${p}model", null).orEmpty(),
+                thinkingModel = prefs.getString("${p}thinking_model", null).orEmpty(),
+                baseUrl = prefs.getString("${p}base_url", null).orEmpty(),
+            )
+        },
+        thinkingAlways = prefs.getBoolean(KEY_THINKING_ALWAYS, false),
+        braveKey = prefs.getString(KEY_BRAVE, null)?.let(::decrypt).orEmpty(),
     )
 
     override fun save(settings: Settings) {
@@ -49,8 +62,25 @@ class KeystoreSettingsStore(context: Context) : SettingsStore {
             putBoolean(KEY_CHECK_UPDATES, settings.checkUpdates)
             putBoolean(KEY_WAKE, settings.wakeWord)
             putBoolean(KEY_WAKE_BG, settings.wakeBackground)
+            for (kind in PROVIDERS) {
+                val p = prefix(kind)
+                val provider = settings.provider(kind)
+                putSecret("${p}key_enc", provider.apiKey)
+                putString("${p}model", provider.model.trim())
+                putString("${p}thinking_model", provider.thinkingModel.trim())
+                putString("${p}base_url", provider.baseUrl.trim())
+            }
+            putBoolean(KEY_THINKING_ALWAYS, settings.thinkingAlways)
+            putSecret(KEY_BRAVE, settings.braveKey)
         }.apply()
     }
+
+    private fun android.content.SharedPreferences.Editor.putSecret(name: String, value: String) {
+        val v = value.trim()
+        if (v.isEmpty()) remove(name) else putString(name, encrypt(v))
+    }
+
+    private fun prefix(kind: EngineKind) = kind.name.lowercase() + "_"
 
     private fun secretKey(): SecretKey {
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -99,5 +129,8 @@ class KeystoreSettingsStore(context: Context) : SettingsStore {
         const val KEY_CHECK_UPDATES = "check_updates"
         const val KEY_WAKE = "wake_word"
         const val KEY_WAKE_BG = "wake_background"
+        const val KEY_THINKING_ALWAYS = "thinking_always"
+        const val KEY_BRAVE = "brave_key_enc"
+        val PROVIDERS = listOf(EngineKind.DEEPSEEK, EngineKind.KIMI, EngineKind.OPENAI)
     }
 }

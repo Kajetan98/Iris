@@ -13,8 +13,9 @@ class AndroidSpeaker(context: Context) : Speaker {
     @Volatile
     private var ready = false
 
-    @Volatile
-    private var onDone: (() -> Unit)? = null
+    // Wywołania zwrotne według identyfikatora wypowiedzi: zdania odpowiedzi czekają w kolejce TextToSpeech.
+    private val callbacks = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
+    private val next = java.util.concurrent.atomic.AtomicLong()
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -31,35 +32,37 @@ class AndroidSpeaker(context: Context) : Speaker {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
 
-            override fun onDone(utteranceId: String?) = finish()
+            override fun onDone(utteranceId: String?) = finish(utteranceId)
 
             @Deprecated("Zastąpione przez onError(String?, Int)")
-            override fun onError(utteranceId: String?) = finish()
+            override fun onError(utteranceId: String?) = finish(utteranceId)
 
-            override fun onError(utteranceId: String?, errorCode: Int) = finish()
+            override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId)
 
-            override fun onStop(utteranceId: String?, interrupted: Boolean) = finish()
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = finish(utteranceId)
         })
     }
 
     override fun speak(text: String, onDone: () -> Unit) {
-        this.onDone = onDone
-        val limited = text.take(TextToSpeech.getMaxSpeechInputLength())
-        if (tts.speak(limited, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID) == TextToSpeech.ERROR) finish()
+        callbacks.clear() // przerwane wypowiedzi nie zgłaszają końca
+        say(text, TextToSpeech.QUEUE_FLUSH, onDone)
     }
 
+    override fun enqueue(text: String, onDone: () -> Unit) = say(text, TextToSpeech.QUEUE_ADD, onDone)
+
     override fun stop() {
-        onDone = null
+        callbacks.clear()
         tts.stop()
     }
 
-    private fun finish() {
-        val callback = onDone
-        onDone = null
-        callback?.invoke()
+    private fun say(text: String, mode: Int, onDone: () -> Unit) {
+        val id = "iris-${next.incrementAndGet()}"
+        callbacks[id] = onDone
+        val limited = text.take(TextToSpeech.getMaxSpeechInputLength())
+        if (tts.speak(limited, mode, null, id) == TextToSpeech.ERROR) finish(id)
     }
 
-    private companion object {
-        const val UTTERANCE_ID = "iris"
+    private fun finish(utteranceId: String?) {
+        utteranceId?.let { callbacks.remove(it) }?.invoke()
     }
 }

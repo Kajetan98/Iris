@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pl.iris.core.DEFAULT_CLAUDE_MODEL
 import pl.iris.core.EngineKind
+import pl.iris.core.ProviderSettings
 import pl.iris.app.UpdateState
 import pl.iris.core.Settings
 import pl.iris.core.UpdateInfo
@@ -63,6 +64,21 @@ fun SettingsScreen(
     var checkUpdates by remember(initial) { mutableStateOf(initial.checkUpdates) }
     var wake by remember(initial) { mutableStateOf(initial.wakeWord) }
     var wakeBg by remember(initial) { mutableStateOf(initial.wakeBackground) }
+    var providers by remember(initial) { mutableStateOf(initial.providers) }
+    var thinkingAlways by remember(initial) { mutableStateOf(initial.thinkingAlways) }
+    var brave by remember(initial) { mutableStateOf(initial.braveKey) }
+    val provider = providers[engine] ?: ProviderSettings()
+    fun editProvider(change: (ProviderSettings) -> ProviderSettings) {
+        providers = providers + (engine to change(providers[engine] ?: ProviderSettings()))
+    }
+    // Dokąd trafia rozmowa przy wybranym silniku (opisy przełączników).
+    val recipient = when (engine) {
+        EngineKind.CLAUDE -> "Anthropic"
+        EngineKind.DEEPSEEK -> "DeepSeek"
+        EngineKind.KIMI -> "Moonshot AI (Kimi)"
+        EngineKind.OPENAI -> "usługi pod wpisanym adresem"
+        EngineKind.LOCAL -> ""
+    }
 
     Column(
         Modifier
@@ -77,7 +93,10 @@ fun SettingsScreen(
 
         Text("Silnik rozmowy", color = IrisColors.Ink, fontFamily = FontFamily.Serif, fontSize = 18.sp)
         EngineRow("Claude API", "Model w chmurze Anthropic. Wymaga klucza API i jest płatny według zużycia.", engine == EngineKind.CLAUDE) { engine = EngineKind.CLAUDE }
-        EngineRow("Model na telefonie", "Działa bez konta, klucza i opłat. Rozmowa i pamięć zostają na telefonie. Odpowiada wolniej i gorzej niż Claude.", engine == EngineKind.LOCAL) { engine = EngineKind.LOCAL }
+        EngineRow("DeepSeek", "Modele DeepSeek przez API zgodne z OpenAI. Wymaga klucza API DeepSeek i jest płatny według zużycia.", engine == EngineKind.DEEPSEEK) { engine = EngineKind.DEEPSEEK }
+        EngineRow("Kimi", "Modele Kimi firmy Moonshot AI przez API zgodne z OpenAI. Wymaga klucza API Moonshot i jest płatny według zużycia.", engine == EngineKind.KIMI) { engine = EngineKind.KIMI }
+        EngineRow("Inny (zgodny z OpenAI)", "Dowolna usługa z API zgodnym z OpenAI pod adresem https, np. OpenRouter. Wymaga adresu, klucza i nazwy modelu.", engine == EngineKind.OPENAI) { engine = EngineKind.OPENAI }
+        EngineRow("Model na telefonie", "Działa bez konta, klucza i opłat. Rozmowa i pamięć zostają na telefonie. Odpowiada wolniej i gorzej niż modele w chmurze.", engine == EngineKind.LOCAL) { engine = EngineKind.LOCAL }
 
         if (engine == EngineKind.CLAUDE) {
             OutlinedTextField(
@@ -114,6 +133,51 @@ fun SettingsScreen(
                 supportingText = { Text("Puste: $DEFAULT_CLAUDE_MODEL") },
             )
 
+        } else if (engine.openAi) {
+            if (engine == EngineKind.OPENAI) {
+                OutlinedTextField(
+                    value = provider.baseUrl,
+                    onValueChange = { v -> editProvider { it.copy(baseUrl = v) } },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Adres API") },
+                    singleLine = true,
+                    isError = provider.baseUrl.isNotBlank() && !provider.baseUrl.trim().startsWith("https://"),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    supportingText = { Text("Adres https do części przed /chat/completions, np. https://openrouter.ai/api/v1") },
+                )
+            }
+            OutlinedTextField(
+                value = provider.apiKey,
+                onValueChange = { v -> editProvider { it.copy(apiKey = v) } },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Klucz API ${if (engine == EngineKind.OPENAI) "usługi" else engine.label}") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Text(
+                "Klucz jest zapisany tylko na tym telefonie, zaszyfrowany kluczem z Android Keystore, i nie trafia do kopii zapasowej. " +
+                    "Wysyłany jest wyłącznie do $recipient przy rozmowie. Użyj klucza z limitem wydatków.",
+                color = IrisColors.Ink2,
+                fontSize = 14.sp,
+            )
+            OutlinedTextField(
+                value = provider.model,
+                onValueChange = { v -> editProvider { it.copy(model = v) } },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Model") },
+                singleLine = true,
+                isError = provider.model.isBlank(),
+                supportingText = { Text("Wymagany. Nazwę weź z konsoli albo dokumentacji dostawcy; nazwy modeli się zmieniają.") },
+            )
+            OutlinedTextField(
+                value = provider.thinkingModel,
+                onValueChange = { v -> editProvider { it.copy(thinkingModel = v) } },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Model do myślenia (opcjonalnie)") },
+                singleLine = true,
+                supportingText = { Text("Model rozumujący używany, gdy prosisz o zastanowienie się. Puste: ten sam model z większym limitem.") },
+            )
         } else {
             Text(
                 if (initial.localModel.isBlank()) "Nie wybrano pliku modelu." else "Model: ${initial.localModel}",
@@ -134,10 +198,35 @@ fun SettingsScreen(
             )
         }
 
+        if (engine != EngineKind.LOCAL) {
+            SwitchRow(
+                "Myśl dłużej przy każdym pytaniu",
+                "Model odpowiada staranniej, ale wolniej i drożej (Claude: wyższy poziom wysiłku, inne silniki: model do myślenia). " +
+                    "Wyłączone: tylko gdy zaczniesz od „zastanów się” albo „pomyśl dobrze”.",
+                thinkingAlways,
+            ) { thinkingAlways = it }
+
+            OutlinedTextField(
+                value = brave,
+                onValueChange = { brave = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Klucz Brave Search (opcjonalnie)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                supportingText = {
+                    Text(
+                        "Wyszukiwanie w internecie dla modelu (pogoda, wyniki, godziny otwarcia). Puste: wyłączone. Do Brave trafia tylko " +
+                            "krótkie zapytanie od modelu; zapytanie z danymi wrażliwymi nie jest wysyłane. Klucz zapisany jak klucz API.",
+                    )
+                },
+            )
+        }
+
         SwitchRow(
             "Używaj pamięci w rozmowie",
             if (engine == EngineKind.LOCAL) "Pojęcia z pamięci związane z wypowiedzią trafiają do kontekstu modelu na telefonie i nigdzie nie są wysyłane. Wyłączone: model ich nie widzi."
-            else "Model sprawdza w pamięci pojęcia związane z tematem (narzędzie iris_recall), więc te pojęcia są wysyłane do Anthropic. Wyłączone: model ich nie widzi.",
+            else "Model sprawdza w pamięci pojęcia związane z tematem (narzędzie iris_recall), więc te pojęcia są wysyłane do $recipient. Wyłączone: model ich nie widzi.",
             useMemory,
         ) { useMemory = it }
         SwitchRow(
@@ -202,7 +291,17 @@ fun SettingsScreen(
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = {
-                onSave(Settings(engine = engine, localModel = initial.localModel, apiKey = key.trim(), workspaceId = workspace.trim(), model = model.trim().ifEmpty { DEFAULT_CLAUDE_MODEL }, useMemory = useMemory, learn = learn, preferOffline = offline, checkUpdates = checkUpdates, wakeWord = wake, wakeBackground = wake && wakeBg))
+                val cleaned = providers.mapValues { (_, p) ->
+                    p.copy(apiKey = p.apiKey.trim(), model = p.model.trim(), thinkingModel = p.thinkingModel.trim(), baseUrl = p.baseUrl.trim())
+                }
+                onSave(
+                    Settings(
+                        engine = engine, localModel = initial.localModel, apiKey = key.trim(), workspaceId = workspace.trim(),
+                        model = model.trim().ifEmpty { DEFAULT_CLAUDE_MODEL }, useMemory = useMemory, learn = learn, preferOffline = offline,
+                        checkUpdates = checkUpdates, wakeWord = wake, wakeBackground = wake && wakeBg, providers = cleaned,
+                        thinkingAlways = thinkingAlways, braveKey = brave.trim(),
+                    ),
+                )
                 onBack()
             }) { Text("Zapisz") }
             OutlinedButton(onClick = onBack) { Text("Anuluj") }

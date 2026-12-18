@@ -69,6 +69,7 @@ class AppContainer(private val app: Application) {
         journal = memoryStore,
         scheduler = reminderAlarms,
         app = { AppInfo(updater.installedName, speaker.available, reminderAlarms.notificationsAllowed) },
+        http = transport,
     )
 
     val controller = IrisController(
