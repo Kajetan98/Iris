@@ -4,7 +4,7 @@
 # proces aplikacji padnie albo odpowiedź nie pojawi się na ekranie. Wymaga Android SDK ($ANDROID_HOME) i KVM.
 # Każde polecenie ma limit czasu, a etapy trafiają do adnotacji (log przebiegu jest dostępny tylko w przeglądarce).
 # Użycie: tools/emulator_smoke.sh plik.apk katalog_na_logi
-set -euo pipefail
+set -Eeuo pipefail # -E: pułapka ERR działa też w funkcjach (adb, screen)
 
 apk="$1"
 out="${2:-smoke}"
@@ -25,13 +25,14 @@ fail() {
   adb logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
   echo "$1"
   cat "$out/crash.log" 2>/dev/null || true
-  msg=$( (echo "$1 (${SECONDS} s)"; head -c 6000 "$out/crash.log" 2>/dev/null; tail -n 15 "$out/emulator.log" 2>/dev/null) |
+  msg=$( (echo "$1 (${SECONDS} s)"; head -c 1500 "$out/am_start.txt" 2>/dev/null; head -c 6000 "$out/crash.log" 2>/dev/null
+    tail -n 15 "$out/emulator.log" 2>/dev/null) |
     sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
   echo "::error title=emulator::$msg"
   [ -n "$emu_pid" ] && kill "$emu_pid" 2>/dev/null || true
   exit 1
 }
-trap 'fail "Polecenie w wierszu $LINENO zakończyło się błędem albo przekroczyło limit czasu."' ERR
+trap 'rc=$?; fail "Wiersz $LINENO: \"$BASH_COMMAND\" zakończyło się kodem $rc (124: limit czasu)."' ERR
 
 alive() { [ -n "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ] && [ -z "$(adb logcat -d -b crash 2>/dev/null)" ]; }
 
@@ -76,7 +77,8 @@ adb logcat -c
 adb logcat -b crash -c || true
 note "APK zainstalowany."
 
-adb shell am start -W -n "$pkg/.MainActivity" > /dev/null
+# Kod wyjścia `am start` nie rozstrzyga (przy awarii w trakcie startu bywa 255): decyduje proces i bufor awarii.
+adb shell am start -W -n "$pkg/.MainActivity" > "$out/am_start.txt" 2>&1 || true
 sleep 10
 alive || fail "Aplikacja zamknęła się po starcie."
 note "Aplikacja działa po starcie."
@@ -84,7 +86,7 @@ note "Aplikacja działa po starcie."
 # Pole "Albo napisz tutaj": środek jego obszaru z hierarchii widoku.
 screen start
 read -r x1 y1 x2 y2 <<< "$(grep -o '<node [^>]*class="android.widget.EditText"[^>]*>' "$out/start.xml" | head -1 |
-  grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+' | tr '\n' ' ')"
+  grep -o 'bounds="[^"]*"' | grep -o '[0-9]\+' | tr '\n' ' ' || true)"
 [ -n "${y2:-}" ] || fail "Na ekranie rozmowy nie ma pola tekstowego."
 adb shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
 sleep 1
