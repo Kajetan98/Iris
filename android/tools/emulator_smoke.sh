@@ -14,29 +14,37 @@ pkg="pl.iris.app"
 adb="$sdk/platform-tools/adb"
 
 fail() {
+  trap - ERR
   "$adb" logcat -d > "$out/logcat.txt" 2>/dev/null || true
   "$adb" logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
   echo "$1"
   cat "$out/crash.log" 2>/dev/null || true
   # Adnotacja z początkiem wyjątku: log przebiegu jest dostępny tylko w przeglądarce.
-  msg=$( (echo "$1"; head -c 6000 "$out/crash.log" 2>/dev/null) | sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
+  msg=$( (echo "$1"; head -c 6000 "$out/crash.log" 2>/dev/null; tail -n 15 "$out/emulator.log" 2>/dev/null) |
+    sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
   echo "::error title=emulator::$msg"
   exit 1
 }
+trap 'fail "Polecenie w wierszu $LINENO zakończyło się błędem."' ERR
 
 alive() { [ -n "$("$adb" shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ] && [ -z "$("$adb" logcat -d -b crash 2>/dev/null)" ]; }
 
 screen() { # hierarchia widoku (dostępność) do pliku
-  "$adb" shell uiautomator dump /sdcard/ui.xml > /dev/null
+  "$adb" shell uiautomator dump /sdcard/ui.xml > /dev/null || fail "Nie udało się odczytać ekranu ($1)."
   "$adb" shell cat /sdcard/ui.xml > "$out/$1.xml"
 }
 
-yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+# Licencje przyjmuje wcześniejszy krok CI; `yes` w potoku kończy się sygnałem SIGPIPE, więc bez pipefail.
+set +o pipefail
+yes 2> /dev/null | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" > "$out/sdkmanager.log" 2>&1
+set -o pipefail
+[ -x "$sdk/emulator/emulator" ] || fail "sdkmanager nie zainstalował emulatora."
+[ -d "$sdk/system-images/android-34/google_apis/x86_64" ] || fail "sdkmanager nie pobrał obrazu $image."
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd --force -n smoke -k "$image" > /dev/null
 "$sdk/emulator/emulator" -avd smoke -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   -camera-back none -camera-front none > "$out/emulator.log" 2>&1 &
 
-"$adb" wait-for-device
+timeout 600 "$adb" wait-for-device || fail "Emulator nie połączył się z adb w 10 minut."
 for _ in $(seq 1 120); do
   [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
   sleep 5
