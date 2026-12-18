@@ -21,12 +21,17 @@ note() { echo "::notice title=emulator::$1 (${SECONDS} s)"; }
 
 fail() {
   trap - ERR
-  adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
-  adb logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
+  local t=$SECONDS
+  T=30 adb logcat -d > "$out/logcat.txt" 2>/dev/null || true
+  T=20 adb logcat -d -b crash > "$out/crash.log" 2>/dev/null || true
+  T=20 adb shell ps -A > "$out/ps.txt" 2>/dev/null || true
   echo "$1"
   cat "$out/crash.log" 2>/dev/null || true
-  msg=$( (echo "$1 (${SECONDS} s)"; head -c 1500 "$out/am_start.txt" 2>/dev/null; head -c 6000 "$out/crash.log" 2>/dev/null
-    tail -n 15 "$out/emulator.log" 2>/dev/null) |
+  msg=$( (echo "$1 (${t} s)"; cat "$out/alive.txt" 2>/dev/null; grep -i iris "$out/ps.txt" 2>/dev/null | head -5
+    head -c 1500 "$out/am_start.txt" 2>/dev/null; head -c 6000 "$out/crash.log" 2>/dev/null
+    grep -E "$pkg|AndroidRuntime|ActivityManager: (Process|Killing|Start proc)|DEBUG|libc|lowmemorykiller" \
+      "$out/logcat.txt" 2>/dev/null | tail -n 40
+    tail -n 5 "$out/emulator.log" 2>/dev/null) |
     sed ':a;N;$!ba;s/%/%25/g;s/\r/%0D/g;s/\n/%0A/g')
   echo "::error title=emulator::$msg"
   [ -n "$emu_pid" ] && kill "$emu_pid" 2>/dev/null || true
@@ -34,7 +39,13 @@ fail() {
 }
 trap 'rc=$?; fail "Wiersz $LINENO: \"$BASH_COMMAND\" zakończyło się kodem $rc (124: limit czasu)."' ERR
 
-alive() { [ -n "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ] && [ -z "$(adb logcat -d -b crash 2>/dev/null)" ]; }
+alive() { # proces aplikacji żyje i w buforze awarii nie ma wpisu o niej (bywają wpisy innych procesów systemu)
+  local pid crash
+  pid=$(T=20 adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' || true)
+  crash=$(T=20 adb logcat -d -b crash 2>/dev/null | grep -c "$pkg" || true)
+  echo "pidof $pkg: '$pid', wpisy o aplikacji w buforze awarii: ${crash:-0} (${SECONDS} s)" >> "$out/alive.txt"
+  [ -n "$pid" ] && [ "${crash:-0}" = "0" ]
+}
 
 screen() { # hierarchia widoku (dostępność) do pliku
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null || fail "Nie udało się odczytać ekranu ($1)."
